@@ -1,0 +1,314 @@
+package registry
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
+)
+
+type Store struct {
+	DB     *pgxpool.Pool
+	cache  *redis.Client
+	client *s3.Client
+	sign   *s3.PresignClient
+	bucket string
+}
+
+func Open(ctx context.Context, cache *redis.Client) (*Store, error) {
+	db, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
+	if err != nil {
+		return nil, err
+	}
+	if err = db.Ping(ctx); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if os.Getenv("R2_ENABLED") != "true" {
+		return &Store{DB: db, cache: cache}, nil
+	}
+	for _, k := range []string{"R2_ENDPOINT", "R2_BUCKET", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"} {
+		if os.Getenv(k) == "" {
+			db.Close()
+			return nil, fmt.Errorf("missing %s", k)
+		}
+	}
+	client := s3.New(s3.Options{BaseEndpoint: aws.String(os.Getenv("R2_ENDPOINT")), Region: "auto", UsePathStyle: true,
+		Credentials:      credentials.NewStaticCredentialsProvider(os.Getenv("R2_ACCESS_KEY_ID"), os.Getenv("R2_SECRET_ACCESS_KEY"), ""),
+		RetryMaxAttempts: 1, RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired})
+	return &Store{db, cache, client, s3.NewPresignClient(client), os.Getenv("R2_BUCKET")}, nil
+}
+
+type Principal struct {
+	User, Key string
+	RPM       int
+}
+type principalKey struct{}
+
+func Current(ctx context.Context) Principal { return ctx.Value(principalKey{}).(Principal) }
+
+func cached[T any](ctx context.Context, s *Store, key string, load func(*T) error) (T, error) {
+	var v T
+	if data, err := s.cache.Get(ctx, key).Bytes(); err == nil && json.Unmarshal(data, &v) == nil {
+		return v, nil
+	}
+	if err := load(&v); err != nil {
+		return v, err
+	}
+	data, _ := json.Marshal(v)
+	s.cache.Set(ctx, key, data, 5*time.Minute)
+	return v, nil
+}
+
+func (s *Store) Auth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || token == "" {
+			http.Error(w, "unauthorized", 401)
+			return
+		}
+		digest := sha256.Sum256([]byte(token))
+		p, err := cached(r.Context(), s, fmt.Sprintf("auth:%x", digest), func(p *Principal) error {
+			return s.DB.QueryRow(r.Context(), "SELECT user_id::text,id::text,rate_limit_rpm FROM api_keys WHERE key_hash=$1 AND is_active", digest[:]).Scan(&p.User, &p.Key, &p.RPM)
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			http.Error(w, "unauthorized", 401)
+			return
+		}
+		if err != nil {
+			http.Error(w, "database unavailable", 503)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
+	})
+}
+
+type Model struct {
+	Version, Tier, Owner string
+	Public               bool
+	VRAM                 int
+}
+
+var builtins = map[string]string{"demo/digits": "gpu.small", "demo/mean": "gpu.small", "demo/local-double": "gpu.small", "demo/remote-double": "gpu.t4"}
+
+func (s *Store) Resolve(ctx context.Context, slug string) (Model, error) {
+	if tier, ok := builtins[slug]; ok {
+		return Model{Tier: tier, Public: true}, nil
+	}
+	m, err := cached(ctx, s, "model:"+slug, func(m *Model) error {
+		return s.DB.QueryRow(ctx, `SELECT v.id::text,hardware_tier,owner_id::text,is_public,coalesce(vram_mb_estimate,0)
+ FROM models m JOIN model_versions v ON m.id=v.model_id WHERE slug=$1 AND status='ready' ORDER BY version DESC LIMIT 1`, slug).Scan(&m.Version, &m.Tier, &m.Owner, &m.Public, &m.VRAM)
+	})
+	if err == nil && !m.Public && m.Owner != Current(ctx).User {
+		return Model{}, pgx.ErrNoRows
+	}
+	return m, err
+}
+
+var slugPattern = regexp.MustCompile("^[a-z0-9][a-z0-9-]{0,62}/[a-z0-9][a-z0-9-]{0,62}$")
+var filename = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$")
+
+func expires(o *s3.PresignOptions) { o.Expires = 10 * time.Minute }
+func reply(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+func (s *Store) Create(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Slug, Framework string
+		Tier            string   `json:"hardware_tier"`
+		Task            string   `json:"task_type"`
+		Public          bool     `json:"is_public"`
+		VRAM            int      `json:"vram_mb_estimate"`
+		Files           []string `json:"filenames"`
+	}
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+	d.DisallowUnknownFields()
+	if d.Decode(&in) != nil || d.Decode(new(any)) != io.EOF || !slugPattern.MatchString(in.Slug) || builtins[in.Slug] != "" || in.Framework != "onnx" || (in.Tier != "gpu.small" && in.Tier != "gpu.t4") || in.VRAM < 0 || in.VRAM > 16384 || len(in.Files) > 16 {
+		http.Error(w, "invalid model metadata", 400)
+		return
+	}
+	seen := map[string]bool{}
+	for _, f := range in.Files {
+		if !filename.MatchString(f) || seen[f] {
+			http.Error(w, "invalid filename", 400)
+			return
+		}
+		seen[f] = true
+	}
+	if !seen["model.onnx"] {
+		http.Error(w, "model.onnx required", 400)
+		return
+	}
+	if s.sign == nil {
+		http.Error(w, "R2 disabled", 503)
+		return
+	}
+	ctx := r.Context()
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		http.Error(w, "database unavailable", 503)
+		return
+	}
+	defer tx.Rollback(ctx)
+	var mid string
+	err = tx.QueryRow(ctx, `INSERT INTO models(owner_id,slug,task_type,hardware_tier,is_public) VALUES($1,$2,$3,$4,$5)
+ ON CONFLICT(slug) DO UPDATE SET slug=excluded.slug WHERE models.owner_id=excluded.owner_id
+ AND models.hardware_tier=excluded.hardware_tier AND models.is_public=excluded.is_public AND models.task_type=excluded.task_type RETURNING id::text`, Current(ctx).User, in.Slug, in.Task, in.Tier, in.Public).Scan(&mid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.Error(w, "slug or metadata conflict", 409)
+		return
+	}
+	if err != nil {
+		http.Error(w, "model insert failed", 503)
+		return
+	}
+	id := uuid.NewString()
+	prefix := "models/" + id + "/"
+	var version int
+	err = tx.QueryRow(ctx, `INSERT INTO model_versions(id,model_id,version,r2_prefix,framework,vram_mb_estimate,files)
+ SELECT $1,$2,coalesce(max(version),0)+1,$3,$4,$5,$6 FROM model_versions WHERE model_id=$2 RETURNING version`, id, mid, prefix, in.Framework, in.VRAM, in.Files).Scan(&version)
+	if err != nil {
+		http.Error(w, "version insert failed", 503)
+		return
+	}
+	urls := map[string]string{}
+	for _, f := range in.Files {
+		u, err := s.sign.PresignPutObject(ctx, &s3.PutObjectInput{Bucket: &s.bucket, Key: aws.String("uploads/" + id + "/" + f)}, expires)
+		if err != nil {
+			http.Error(w, "signing failed", 503)
+			return
+		}
+		urls[f] = u.URL
+	}
+	if tx.Commit(ctx) != nil {
+		http.Error(w, "commit failed", 503)
+		return
+	}
+	reply(w, 201, map[string]any{"id": id, "version": version, "uploads": urls})
+}
+
+// Copy staging objects so an unexpired PUT cannot alter a ready version.
+func (s *Store) Finalize(w http.ResponseWriter, r *http.Request) {
+	if s.sign == nil {
+		http.Error(w, "R2 disabled", 503)
+		return
+	}
+	ctx := r.Context()
+	id := r.PathValue("id")
+	if uuid.Validate(id) != nil {
+		http.NotFound(w, r)
+		return
+	}
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		http.Error(w, "database unavailable", 503)
+		return
+	}
+	defer tx.Rollback(ctx)
+	var slug, prefix string
+	var files []string
+	err = tx.QueryRow(ctx, `SELECT slug,r2_prefix,files FROM model_versions v JOIN models m ON m.id=v.model_id
+ WHERE v.id=$1 AND owner_id=$2 AND status='uploading' FOR UPDATE OF v`, id, Current(ctx).User).Scan(&slug, &prefix, &files)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	for _, f := range files {
+		key := "uploads/" + id + "/" + f
+		head, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &s.bucket, Key: &key})
+		if err != nil || aws.ToInt64(head.ContentLength) <= 0 {
+			http.Error(w, "missing or empty upload", 409)
+			return
+		}
+		_, err = s.client.CopyObject(ctx, &s3.CopyObjectInput{Bucket: &s.bucket, Key: aws.String(prefix + f), CopySource: aws.String(s.bucket + "/" + key), CopySourceIfMatch: head.ETag})
+		if err != nil {
+			http.Error(w, "copy failed", 502)
+			return
+		}
+	}
+	if _, err = tx.Exec(ctx, "UPDATE model_versions SET status='ready' WHERE id=$1", id); err != nil || tx.Commit(ctx) != nil {
+		http.Error(w, "commit failed", 503)
+		return
+	}
+	s.cache.Del(ctx, "model:"+slug)
+	for _, f := range files {
+		s.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &s.bucket, Key: aws.String("uploads/" + id + "/" + f)})
+	}
+	reply(w, 200, map[string]string{"status": "ready"})
+}
+
+func (s *Store) Download(w http.ResponseWriter, r *http.Request) {
+	if s.sign == nil {
+		http.Error(w, "R2 disabled", 503)
+		return
+	}
+	ctx := r.Context()
+	id := r.PathValue("id")
+	if uuid.Validate(id) != nil {
+		http.NotFound(w, r)
+		return
+	}
+	var prefix string
+	var files []string
+	if s.DB.QueryRow(ctx, "SELECT r2_prefix,files FROM model_versions WHERE id=$1 AND status='ready'", id).Scan(&prefix, &files) != nil {
+		http.NotFound(w, r)
+		return
+	}
+	urls := map[string]string{}
+	for _, f := range files {
+		u, err := s.sign.PresignGetObject(ctx, &s3.GetObjectInput{Bucket: &s.bucket, Key: aws.String(prefix + f)}, expires)
+		if err != nil {
+			http.Error(w, "signing failed", 503)
+			return
+		}
+		urls[f] = u.URL
+	}
+	reply(w, 200, urls)
+}
+
+// List returns the latest ready version of each model visible to this account.
+func (s *Store) List(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	rows, err := s.DB.Query(ctx, `SELECT DISTINCT ON (slug) slug,v.id::text,version,hardware_tier,framework,task_type,is_public
+ FROM models m JOIN model_versions v ON v.model_id=m.id
+ WHERE status='ready' AND (is_public OR owner_id=$1) AND slug>$2
+ ORDER BY slug,version DESC LIMIT 100`, Current(ctx).User, r.URL.Query().Get("after"))
+	if err != nil {
+		http.Error(w, "database unavailable", 503)
+		return
+	}
+	defer rows.Close()
+	models := []map[string]any{}
+	for rows.Next() {
+		var slug, id, tier, framework, task string
+		var version int
+		var public bool
+		if rows.Scan(&slug, &id, &version, &tier, &framework, &task, &public) != nil {
+			http.Error(w, "invalid model record", 500)
+			return
+		}
+		models = append(models, map[string]any{"slug": slug, "id": id, "version": version, "hardware_tier": tier, "framework": framework, "task_type": task, "is_public": public})
+	}
+	if rows.Err() != nil {
+		http.Error(w, "database unavailable", 503)
+		return
+	}
+	reply(w, 200, models)
+}

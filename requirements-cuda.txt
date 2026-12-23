@@ -1,0 +1,4 @@
+-r requirements.txt
+nvidia-cublas>=13,<14
+nvidia-curand>=10,<11
+nvidia-cuda-runtime>=13,<14

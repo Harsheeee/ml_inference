@@ -1,0 +1,27 @@
+{
+  "model_sha256": "daf7d73ecc124df939f78cd48e80e69e3d24e4a98e1361d43e0810728e311c5c",
+  "runs": [
+    {
+      "clients": 1,
+      "elapsed_s": 10.014,
+      "completed": 282,
+      "errors": {},
+      "rps": 28.16,
+      "p50_ms": 35.09,
+      "p95_ms": 38.899,
+      "p99_ms": 44.012,
+      "p100_ms": 46.123
+    },
+    {
+      "clients": 32,
+      "elapsed_s": 10.098,
+      "completed": 4642,
+      "errors": {},
+      "rps": 459.71,
+      "p50_ms": 60.742,
+      "p95_ms": 127.979,
+      "p99_ms": 171.55,
+      "p100_ms": 201.013
+    }
+  ]
+}

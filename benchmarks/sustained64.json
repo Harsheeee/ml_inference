@@ -1,0 +1,16 @@
+{
+  "model_sha256": "daf7d73ecc124df939f78cd48e80e69e3d24e4a98e1361d43e0810728e311c5c",
+  "runs": [
+    {
+      "clients": 64,
+      "elapsed_s": 60.067,
+      "completed": 44637,
+      "errors": {},
+      "rps": 743.12,
+      "p50_ms": 73.899,
+      "p95_ms": 146.009,
+      "p99_ms": 197.628,
+      "p100_ms": 261.448
+    }
+  ]
+}

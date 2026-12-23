@@ -1,0 +1,110 @@
+{
+  "model_bytes": 69188,
+  "sha256": "daf7d73ecc124df939f78cd48e80e69e3d24e4a98e1361d43e0810728e311c5c",
+  "limits": {
+    "PUT": 1,
+    "GET": 301,
+    "DELETE": 1
+  },
+  "put_ms": 513.23,
+  "get_1": {
+    "clients": 1,
+    "completed": 32,
+    "elapsed_s": 5.844,
+    "rps": 5.48,
+    "p50_ms": 201.52,
+    "p95_ms": 206.8,
+    "p99_ms": 313.44,
+    "p100_ms": 313.44
+  },
+  "get_8": {
+    "clients": 8,
+    "completed": 64,
+    "elapsed_s": 3.222,
+    "rps": 19.87,
+    "p50_ms": 198.02,
+    "p95_ms": 1666.06,
+    "p99_ms": 1787.91,
+    "p100_ms": 1787.91
+  },
+  "get_16": {
+    "clients": 16,
+    "completed": 104,
+    "elapsed_s": 1.682,
+    "rps": 61.84,
+    "p50_ms": 138.97,
+    "p95_ms": 399.96,
+    "p99_ms": 411.46,
+    "p100_ms": 433.24
+  },
+  "cold_1": {
+    "clients": 1,
+    "completed": 32,
+    "elapsed_s": 11.166,
+    "rps": 2.87,
+    "p50_ms": 300.47,
+    "p95_ms": 326.4,
+    "p99_ms": 2900.24,
+    "p100_ms": 2900.24,
+    "get_latency": {
+      "p50_ms": 274.31,
+      "p95_ms": 293.95,
+      "p99_ms": 294.19,
+      "p100_ms": 294.19
+    }
+  },
+  "cold_4": {
+    "clients": 4,
+    "completed": 68,
+    "elapsed_s": 15.872,
+    "rps": 4.28,
+    "p50_ms": 910.44,
+    "p95_ms": 1168.1,
+    "p99_ms": 1432.23,
+    "p100_ms": 1432.23,
+    "get_latency": {
+      "p50_ms": 194.53,
+      "p95_ms": 296.03,
+      "p99_ms": 591.26,
+      "p100_ms": 591.26
+    }
+  },
+  "cache_fill": {
+    "clients": 1,
+    "completed": 1,
+    "elapsed_s": 0.192,
+    "rps": 5.2,
+    "p50_ms": 192.04,
+    "p95_ms": 192.04,
+    "p99_ms": 192.04,
+    "p100_ms": 192.04
+  },
+  "cached_8": {
+    "clients": 8,
+    "elapsed_s": 20.009,
+    "completed": 9618,
+    "errors": {},
+    "rps": 480.68,
+    "p50_ms": 14.502,
+    "p95_ms": 30.78,
+    "p99_ms": 38.48,
+    "p100_ms": 54.648
+  },
+  "cached_64": {
+    "clients": 64,
+    "elapsed_s": 20.047,
+    "completed": 15370,
+    "errors": {},
+    "rps": 766.71,
+    "p50_ms": 77.963,
+    "p95_ms": 121.333,
+    "p99_ms": 163.075,
+    "p100_ms": 258.919
+  },
+  "deleted": true,
+  "operations": {
+    "PUT": 1,
+    "GET": 301,
+    "DELETE": 1
+  }
+}

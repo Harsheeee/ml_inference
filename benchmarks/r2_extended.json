@@ -1,0 +1,53 @@
+{
+  "model_bytes": 69188,
+  "sha256": "daf7d73ecc124df939f78cd48e80e69e3d24e4a98e1361d43e0810728e311c5c",
+  "limits": {
+    "PUT": 1,
+    "GET": 3000,
+    "DELETE": 1
+  },
+  "put_ms": 600.57,
+  "get_8": {
+    "clients": 8,
+    "completed": 1024,
+    "elapsed_s": 14.59,
+    "rps": 70.18,
+    "p50_ms": 110.3,
+    "p95_ms": 133.28,
+    "p99_ms": 166.77,
+    "p100_ms": 328.56
+  },
+  "get_16": {
+    "clients": 16,
+    "completed": 1024,
+    "elapsed_s": 7.46,
+    "rps": 137.26,
+    "p50_ms": 111.3,
+    "p95_ms": 137.77,
+    "p99_ms": 196.64,
+    "p100_ms": 426.71
+  },
+  "batch_cold_8": {
+    "clients": 8,
+    "completed": 800,
+    "elapsed_s": 47.617,
+    "rps": 16.8,
+    "p50_ms": 509.07,
+    "p95_ms": 621.57,
+    "p99_ms": 702.91,
+    "p100_ms": 824.81,
+    "get_count": 182,
+    "get_latency": {
+      "p50_ms": 273.96,
+      "p95_ms": 292.18,
+      "p99_ms": 383.16,
+      "p100_ms": 587.77
+    }
+  },
+  "deleted": true,
+  "operations": {
+    "PUT": 1,
+    "GET": 2282,
+    "DELETE": 1
+  }
+}

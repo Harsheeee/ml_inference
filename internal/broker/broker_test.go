@@ -1,0 +1,109 @@
+package broker
+
+import (
+	"context"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/joho/godotenv"
+	"github.com/redis/go-redis/v9"
+	"ml-inference/internal/api"
+	"ml-inference/internal/registry"
+)
+
+// Run with no local consumer. The single accepted demo is left for smoke testing.
+func TestLiveBackpressure(t *testing.T) {
+	if os.Getenv("LIVE_BROKER_TEST") != "1" {
+		t.Skip("requires idle development services")
+	}
+	if err := godotenv.Load("../../.env"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cache := redis.NewClient(&redis.Options{Addr: "127.0.0.1:6379", Password: os.Getenv("REDIS_PASSWORD")})
+	defer cache.Close()
+	s, err := registry.Open(ctx, cache)
+	if err != nil {
+		t.Fatal("Postgres unavailable")
+	}
+	defer s.DB.Close()
+	b, err := Open(cache, s)
+	if err != nil {
+		t.Fatal("RabbitMQ unavailable")
+	}
+	defer b.Close()
+	q, err := b.ch.QueueInspect("gpu.small")
+	if err != nil || q.Messages != 0 || q.Consumers != 0 {
+		t.Fatal("gpu.small must be empty and idle")
+	}
+	b.maxDepth = 1
+	handler := s.Auth(api.Handler(b))
+	call := func(key string, want int) {
+		req := httptest.NewRequestWithContext(ctx, "POST", "/v1/models/demo/mean/predict", strings.NewReader(`{"inputs":[1,2]}`))
+		req.Header.Set("Authorization", "Bearer "+key)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("got %d, want %d", w.Code, want)
+		}
+		if want == 429 && w.Header().Get("Retry-After") == "" {
+			t.Fatal("missing Retry-After")
+		}
+	}
+	call("invalid", 401)
+	call(os.Getenv("API_KEY"), 202)
+	call(os.Getenv("API_KEY"), 429)
+}
+
+// Run against Redis only. Exercise both sides of the subscribe/completion race.
+func TestLiveResultDelivery(t *testing.T) {
+	if os.Getenv("LIVE_BROKER_TEST") != "1" {
+		t.Skip("requires development Redis")
+	}
+	if err := godotenv.Load("../../.env"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cache := redis.NewClient(&redis.Options{Addr: "127.0.0.1:6379", Password: os.Getenv("REDIS_PASSWORD")})
+	defer cache.Close()
+	b := &Broker{Cache: cache, results: cache.PSubscribe(ctx, "result:*")}
+	defer b.results.Close()
+	if _, err := b.results.Receive(ctx); err != nil {
+		t.Fatal(err)
+	}
+	go b.dispatch()
+	id := uuid.NewString()
+	key := "result:" + id
+	defer cache.Del(context.Background(), key)
+	done := make(chan string, 1)
+	go func() { data, _ := b.Wait(ctx, id); done <- string(data) }()
+	for {
+		if _, ok := b.waiters.Load(key); ok {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("waiter not registered")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	const value = `{"status":"completed","result":42}`
+	if err := cache.Set(ctx, key, value, time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	cache.Publish(ctx, key, value)
+	if <-done != value {
+		t.Fatal("missed live result")
+	}
+	if _, ok := b.waiters.Load(key); ok {
+		t.Fatal("leaked waiter")
+	}
+	if data, err := b.Wait(ctx, id); err != nil || string(data) != value {
+		t.Fatal("missed cached result")
+	}
+}
