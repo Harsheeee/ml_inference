@@ -17,6 +17,7 @@ def store_result(pipe, job, result=None, failed=False):
     if not failed:
         data["result"] = result
     raw = json.dumps(data, allow_nan=False)
+    pipe.set(f"done:{job_id}", 1, ex=86400)
     pipe.set(f"job:{job_id}", raw, ex=300)
     pipe.set(f"result:{job_id}", raw, ex=300)
     pipe.publish(f"result:{job_id}", raw)
@@ -39,17 +40,30 @@ def process_batch(channel, deliveries, cache, engine):
     import pika
 
     groups = defaultdict(list)
+    seen = set()
     for method, body in deliveries:
         try:
             job = json.loads(body)
-            if not isinstance(job, dict) or not re.fullmatch("[0-9a-f]{32}", str(job.get("job_id"))):
+            if (not isinstance(job, dict) or not isinstance(job.get("job_id"), str)
+                    or not re.fullmatch("[0-9a-f]{32}", job["job_id"])
+                    or not isinstance(job.get("model"), str)
+                    or type(job.get("attempt", 0)) is not int
+                    or not 0 <= job.get("attempt", 0) <= 3
+                    or not isinstance(job.get("version_id", ""), str)
+                    or (job.get("version_id") and (not isinstance(job.get("user_id"), str)
+                        or type(job.get("created_ms")) is not int))):
                 raise ValueError
         except (ValueError, TypeError):
             channel.basic_reject(delivery_tag=method.delivery_tag, requeue=False)
             continue
+        job_id = job["job_id"]
+        if job_id in seen or cache.exists("done:" + job_id) == 1:
+            channel.basic_ack(delivery_tag=method.delivery_tag)
+            continue
+        seen.add(job_id)
         inputs = job.get("inputs")
         if (not isinstance(inputs, list) or not 1 <= len(inputs) <= 4096
-                or any(type(x) not in (int, float) for x in inputs)
+                or any(type(x) not in (int, float) or not abs(x) <= 3.4028235e38 for x in inputs)
                 or (job.get("model") not in ("demo/mean", "demo/local-double", "demo/digits") and not job.get("version_id"))):
             reject(channel, method.delivery_tag, cache, job)
             continue
@@ -95,7 +109,15 @@ def main():
     engine = Engine("http://127.0.0.1:8000", {
         "X-Worker-Secret": os.environ["WORKER_SECRET"], "X-Worker-ID": "local",
     }, cpu=os.getenv("WORKER_CPU") == "1")
-    consume(engine, size, window_ms)
+    import pika
+    import redis
+
+    while True:
+        try:
+            consume(engine, size, window_ms)
+        except (pika.exceptions.AMQPError, redis.RedisError, OSError) as exc:
+            print("Worker disconnected", type(exc).__name__, flush=True)
+        time.sleep(3)
 
 
 def consume(engine, size, window_ms, stop=None):
@@ -111,10 +133,14 @@ def consume(engine, size, window_ms, stop=None):
         channel.confirm_delivery()
         channel.basic_qos(prefetch_count=size)
         batch = []
+        heartbeat = 0
         deadline = 0
         for method, _, body in channel.consume("gpu.small", inactivity_timeout=min(.005, window_ms / 1000)):
             if stop is not None and stop.is_set():
                 break
+            if time.monotonic() >= heartbeat:
+                cache.set("worker:local", json.dumps(engine.stats()), ex=30)
+                heartbeat = time.monotonic() + 10
             if method:
                 if not batch:
                     deadline = time.monotonic() + window_ms / 1000

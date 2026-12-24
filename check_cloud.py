@@ -28,6 +28,8 @@ def r2():
         aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"],
         config=Config(connect_timeout=5, read_timeout=5, retries={"max_attempts": 0}),
     )
+    from r2_budget import reserve
+    reserve(os.environ, 0, 1)
     client.head_bucket(Bucket=os.environ["R2_BUCKET"])
 
 

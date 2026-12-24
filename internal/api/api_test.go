@@ -56,6 +56,8 @@ func TestFlow(t *testing.T) {
 	call("GET", "/v1/jobs/"+f.job.ID, "test", "", 200)
 	call("GET", "/v1/jobs/"+strings.Repeat("0", 32), "test", "", 404)
 	call("POST", path+"?sync=true", "test", body, 200)
+	f.err = ErrInput
+	call("POST", path, "test", body, 400)
 	f.err = ErrBusy
 	call("POST", path, "test", body, 429)
 }

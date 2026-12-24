@@ -12,11 +12,12 @@ import (
 	"ml-inference/internal/api"
 	"ml-inference/internal/broker"
 	"ml-inference/internal/leases"
+	"ml-inference/internal/monitor"
 	"ml-inference/internal/registry"
 )
 
 func main() {
-	if godotenv.Load() != nil {
+	if err := godotenv.Load(); err != nil && !os.IsNotExist(err) {
 		log.Fatal("cannot load .env")
 	}
 	for _, k := range []string{"RABBITMQ_USER", "RABBITMQ_PASSWORD", "REDIS_PASSWORD", "WORKER_SECRET", "DATABASE_URL"} {
@@ -25,7 +26,11 @@ func main() {
 		}
 	}
 	ctx := context.Background()
-	cache := redis.NewClient(&redis.Options{Addr: "127.0.0.1:6379", Password: os.Getenv("REDIS_PASSWORD")})
+	addr := os.Getenv("REDIS_ADDR")
+	if addr == "" {
+		addr = "127.0.0.1:6379"
+	}
+	cache := redis.NewClient(&redis.Options{Addr: addr, Password: os.Getenv("REDIS_PASSWORD")})
 	defer cache.Close()
 	if cache.Ping(ctx).Err() != nil {
 		log.Fatal("Redis unavailable")
@@ -41,19 +46,7 @@ func main() {
 	}
 	defer b.Close()
 	bridge := &leases.Bridge{B: b}
-	public := http.NewServeMux()
-	public.HandleFunc("GET /v1/models", store.List)
-	public.HandleFunc("POST /v1/models", store.Create)
-	public.HandleFunc("POST /v1/models/{id}/finalize", store.Finalize)
-	public.Handle("/", api.Handler(b))
-	internal := http.NewServeMux()
-	internal.HandleFunc("POST /internal/jobs/pull", bridge.Pull)
-	internal.HandleFunc("POST /internal/jobs/complete", bridge.Complete)
-	internal.HandleFunc("POST /internal/workers/heartbeat", bridge.Heartbeat)
-	internal.HandleFunc("GET /internal/models/{id}", store.Download)
-	root := http.NewServeMux()
-	root.Handle("/internal/", leases.Auth(os.Getenv("WORKER_SECRET"), internal))
-	root.Handle("/v1/", store.Auth(public))
+	handler, metrics := routes(b, bridge)
 	go func() {
 		ticker := time.NewTicker(5 * time.Second)
 		for range ticker.C {
@@ -71,7 +64,35 @@ func main() {
 			}
 		}
 	}()
-	server := http.Server{Addr: "127.0.0.1:8000", Handler: root, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second}
+	host := "127.0.0.1"
+	if os.Getenv("CONTAINER_BIND") == "true" {
+		host = "0.0.0.0"
+	}
+	go func() {
+		srv := http.Server{Addr: host + ":9108", Handler: metrics, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second}
+		log.Print(srv.ListenAndServe())
+	}()
+	server := http.Server{Addr: host + ":8000", Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second}
 	log.Print("listening on ", server.Addr)
 	log.Fatal(server.ListenAndServe())
+}
+
+func routes(b *broker.Broker, bridge *leases.Bridge) (http.Handler, http.Handler) {
+	store := b.Store
+	public := http.NewServeMux()
+	store.RegisterAnalytics(public)
+	public.HandleFunc("GET /v1/models", store.List)
+	public.HandleFunc("POST /v1/models", store.Create)
+	public.HandleFunc("POST /v1/models/{id}/finalize", store.Finalize)
+	public.Handle("/", api.Handler(b))
+	internal := http.NewServeMux()
+	internal.HandleFunc("POST /internal/jobs/pull", bridge.Pull)
+	internal.HandleFunc("POST /internal/jobs/renew", bridge.Renew)
+	internal.HandleFunc("POST /internal/jobs/complete", bridge.Complete)
+	internal.HandleFunc("POST /internal/workers/heartbeat", bridge.Heartbeat)
+	internal.HandleFunc("GET /internal/models/{id}", store.Download)
+	root := http.NewServeMux()
+	root.Handle("/internal/", leases.Auth(os.Getenv("WORKER_SECRET"), internal))
+	root.Handle("/v1/", store.Auth(public))
+	return monitor.Handlers(b, root)
 }

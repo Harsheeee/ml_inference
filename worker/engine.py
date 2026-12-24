@@ -19,19 +19,58 @@ class Engine:
         self.sessions = OrderedDict()
         self.root = Path(os.getenv("MODEL_CACHE", Path.home() / ".cache/ml-inference"))
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.disk_limit = int(os.getenv("MODEL_CACHE_MB", "4096")) * 1024**2
+        if self.disk_limit <= 0:
+            raise ValueError("MODEL_CACHE_MB must be positive")
         if not cpu:
             import onnxruntime as ort
             import pynvml
 
             ort.preload_dlls()
             pynvml.nvmlInit()
-            device = pynvml.nvmlDeviceGetHandleByIndex(0)
+            gpu_uuid = os.getenv("WORKER_GPU_UUID")
+            device = (pynvml.nvmlDeviceGetHandleByUUID(gpu_uuid) if gpu_uuid
+                      else pynvml.nvmlDeviceGetHandleByIndex(0))
+            self.device = device
             self.memory = lambda: pynvml.nvmlDeviceGetMemoryInfo(device)
+
+    def stats(self):
+        if self.cpu:
+            return {}
+        import pynvml
+        try:
+            info = self.memory()
+            return {"memory": round(info.used * 100 / info.total),
+                    "compute": pynvml.nvmlDeviceGetUtilizationRates(self.device).gpu}
+        except pynvml.NVMLError:
+            return {}
+
+    def prune(self, incoming):
+        if incoming > self.disk_limit:
+            raise ValueError("model exceeds disk budget")
+        entries = []
+        for path in self.root.glob("*.onnx"):
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                if str(UUID(path.stem)) != path.stem:
+                    continue
+            except ValueError:
+                continue
+            stat = path.stat()
+            entries.append((stat.st_mtime_ns, path, stat.st_size))
+        total = incoming + sum(entry[2] for entry in entries)
+        for _, path, size in sorted(entries):
+            if total <= self.disk_limit:
+                break
+            path.unlink(missing_ok=True)
+            total -= size
 
     def download(self, version):
         version = str(UUID(version))
         path = self.root / (version + ".onnx")
-        if path.exists():
+        if path.is_file() and not path.is_symlink() and path.stat().st_size:
+            os.utime(path)
             return path
         response = requests.get(f"{self.url}/internal/models/{version}",
                                 headers=self.headers, timeout=10, allow_redirects=False)
@@ -39,11 +78,18 @@ class Engine:
         signed = response.json()["model.onnx"]
         with tempfile.NamedTemporaryFile(dir=self.root, delete=False) as temp:
             try:
-                with requests.get(signed, stream=True, timeout=20) as download:
+                with requests.get(signed, stream=True, timeout=20, allow_redirects=False) as download:
                     download.raise_for_status()
+                    if download.status_code != 200:
+                        raise ValueError("unexpected storage response")
                     for block in download.iter_content(1024 * 1024):
+                        if temp.tell() + len(block) > self.disk_limit:
+                            raise ValueError("model exceeds disk budget")
                         temp.write(block)
+                if not temp.tell():
+                    raise ValueError("empty model download")
                 temp.close()
+                self.prune(Path(temp.name).stat().st_size)
                 os.replace(temp.name, path)
             finally:
                 Path(temp.name).unlink(missing_ok=True)

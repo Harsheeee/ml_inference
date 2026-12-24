@@ -25,6 +25,7 @@ type Job struct {
 	Inputs  []float32 `json:"inputs"`
 }
 
+var ErrInput = errors.New("input width mismatch")
 var ErrBusy = errors.New("queue full or rate limited")
 
 type Backend interface {
@@ -72,6 +73,10 @@ func Handler(b Backend) http.Handler {
 		err := b.Submit(r.Context(), job)
 		if errors.Is(err, pgx.ErrNoRows) {
 			http.NotFound(w, r)
+			return
+		}
+		if errors.Is(err, ErrInput) {
+			http.Error(w, ErrInput.Error(), 400)
 			return
 		}
 		if errors.Is(err, ErrBusy) {

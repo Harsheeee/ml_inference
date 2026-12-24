@@ -20,12 +20,12 @@ func TestLiveBackpressure(t *testing.T) {
 	if os.Getenv("LIVE_BROKER_TEST") != "1" {
 		t.Skip("requires idle development services")
 	}
-	if err := godotenv.Load("../../.env"); err != nil {
+	if err := godotenv.Load("../../.env"); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	cache := redis.NewClient(&redis.Options{Addr: "127.0.0.1:6379", Password: os.Getenv("REDIS_PASSWORD")})
+	cache := redis.NewClient(&redis.Options{Addr: os.Getenv("REDIS_ADDR"), Password: os.Getenv("REDIS_PASSWORD")})
 	defer cache.Close()
 	s, err := registry.Open(ctx, cache)
 	if err != nil {
@@ -65,12 +65,12 @@ func TestLiveResultDelivery(t *testing.T) {
 	if os.Getenv("LIVE_BROKER_TEST") != "1" {
 		t.Skip("requires development Redis")
 	}
-	if err := godotenv.Load("../../.env"); err != nil {
+	if err := godotenv.Load("../../.env"); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	cache := redis.NewClient(&redis.Options{Addr: "127.0.0.1:6379", Password: os.Getenv("REDIS_PASSWORD")})
+	cache := redis.NewClient(&redis.Options{Addr: os.Getenv("REDIS_ADDR"), Password: os.Getenv("REDIS_PASSWORD")})
 	defer cache.Close()
 	b := &Broker{Cache: cache, results: cache.PSubscribe(ctx, "result:*")}
 	defer b.results.Close()

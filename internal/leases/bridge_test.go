@@ -33,3 +33,23 @@ func TestInvalidPull(t *testing.T) {
 		}
 	}
 }
+
+func TestRenew(t *testing.T) {
+	var l leased
+	l.Job.ID = "job"
+	l.Job.Lease = "token"
+	l.Worker = "w"
+	l.Started = 100
+	l.Expires = 30100
+	o := output{ID: "job", Lease: "token"}
+	if l.renew(200, "wrong", o) || l.renew(200, "w", output{ID: "job", Lease: "old"}) || l.renew(30100, "w", o) {
+		t.Fatal("invalid renewal")
+	}
+	if !l.renew(25000, "w", o) || l.Expires != 55000 {
+		t.Fatal("failed to extend")
+	}
+	l.Expires = 900000
+	if !l.renew(899999, "w", o) || l.Expires != 900100 || l.renew(900100, "w", o) {
+		t.Fatal("renewal cap failed")
+	}
+}

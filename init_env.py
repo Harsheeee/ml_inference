@@ -4,7 +4,7 @@ import secrets
 from pathlib import Path
 
 root = Path(__file__).resolve().parent
-generated = {"RABBITMQ_PASSWORD", "REDIS_PASSWORD", "API_KEY", "WORKER_SECRET"}
+generated = {"RABBITMQ_PASSWORD", "REDIS_PASSWORD", "API_KEY", "WORKER_SECRET", "GRAFANA_PASSWORD"}
 with open(root / ".env", "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as out:
     for line in (root / ".env.example").read_text().splitlines():
         if line.partition("=")[0] in generated:

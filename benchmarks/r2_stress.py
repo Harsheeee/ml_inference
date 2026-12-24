@@ -151,6 +151,8 @@ async def run(extended=False):
                           config=Config(max_pool_connections=16, connect_timeout=5, read_timeout=10,
                                         retries={"total_max_attempts": 1}))
     budget = Budget(EXTENDED_CAP if extended else CAP)
+    from r2_budget import reserve
+    reserve(os.environ, 1, budget.limits["GET"])
     client.meta.events.register("before-send.s3", budget.before_send)
     obj = dict(Bucket=os.environ["R2_BUCKET"], Key=f"benchmark/{uuid4()}.onnx")
     report = dict(model_bytes=len(weights), sha256=sample["sha256"], limits=budget.limits)

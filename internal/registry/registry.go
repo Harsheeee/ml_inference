@@ -101,7 +101,7 @@ func (s *Store) Auth(next http.Handler) http.Handler {
 type Model struct {
 	Version, Tier, Owner string
 	Public               bool
-	VRAM                 int
+	VRAM, Width          int
 }
 
 var builtins = map[string]string{"demo/digits": "gpu.small", "demo/mean": "gpu.small", "demo/local-double": "gpu.small", "demo/remote-double": "gpu.t4"}
@@ -111,8 +111,8 @@ func (s *Store) Resolve(ctx context.Context, slug string) (Model, error) {
 		return Model{Tier: tier, Public: true}, nil
 	}
 	m, err := cached(ctx, s, "model:"+slug, func(m *Model) error {
-		return s.DB.QueryRow(ctx, `SELECT v.id::text,hardware_tier,owner_id::text,is_public,coalesce(vram_mb_estimate,0)
- FROM models m JOIN model_versions v ON m.id=v.model_id WHERE slug=$1 AND status='ready' ORDER BY version DESC LIMIT 1`, slug).Scan(&m.Version, &m.Tier, &m.Owner, &m.Public, &m.VRAM)
+		return s.DB.QueryRow(ctx, `SELECT v.id::text,hardware_tier,owner_id::text,is_public,coalesce(vram_mb_estimate,0),coalesce((input_schema_json->>'width')::int,0)
+ FROM models m JOIN model_versions v ON m.id=v.model_id WHERE slug=$1 AND status='ready' ORDER BY version DESC LIMIT 1`, slug).Scan(&m.Version, &m.Tier, &m.Owner, &m.Public, &m.VRAM, &m.Width)
 	})
 	if err == nil && !m.Public && m.Owner != Current(ctx).User {
 		return Model{}, pgx.ErrNoRows
@@ -136,11 +136,12 @@ func (s *Store) Create(w http.ResponseWriter, r *http.Request) {
 		Task            string   `json:"task_type"`
 		Public          bool     `json:"is_public"`
 		VRAM            int      `json:"vram_mb_estimate"`
+		Width           int      `json:"input_width"`
 		Files           []string `json:"filenames"`
 	}
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 	d.DisallowUnknownFields()
-	if d.Decode(&in) != nil || d.Decode(new(any)) != io.EOF || !slugPattern.MatchString(in.Slug) || builtins[in.Slug] != "" || in.Framework != "onnx" || (in.Tier != "gpu.small" && in.Tier != "gpu.t4") || in.VRAM < 0 || in.VRAM > 16384 || len(in.Files) > 16 {
+	if d.Decode(&in) != nil || d.Decode(new(any)) != io.EOF || !slugPattern.MatchString(in.Slug) || builtins[in.Slug] != "" || in.Framework != "onnx" || (in.Tier != "gpu.small" && in.Tier != "gpu.t4") || in.Width < 0 || in.Width > 4096 || in.VRAM < 0 || in.VRAM > 16384 || len(in.Files) > 16 {
 		http.Error(w, "invalid model metadata", 400)
 		return
 	}
@@ -168,9 +169,9 @@ func (s *Store) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(ctx)
 	var mid string
-	err = tx.QueryRow(ctx, `INSERT INTO models(owner_id,slug,task_type,hardware_tier,is_public) VALUES($1,$2,$3,$4,$5)
+	err = tx.QueryRow(ctx, `INSERT INTO models(owner_id,slug,task_type,hardware_tier,is_public,input_schema_json) VALUES($1,$2,$3,$4,$5,jsonb_build_object('width',$6::int))
  ON CONFLICT(slug) DO UPDATE SET slug=excluded.slug WHERE models.owner_id=excluded.owner_id
- AND models.hardware_tier=excluded.hardware_tier AND models.is_public=excluded.is_public AND models.task_type=excluded.task_type RETURNING id::text`, Current(ctx).User, in.Slug, in.Task, in.Tier, in.Public).Scan(&mid)
+ AND models.hardware_tier=excluded.hardware_tier AND models.is_public=excluded.is_public AND models.task_type=excluded.task_type AND coalesce((models.input_schema_json->>'width')::int,0)=$6 RETURNING id::text`, Current(ctx).User, in.Slug, in.Task, in.Tier, in.Public, in.Width).Scan(&mid)
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.Error(w, "slug or metadata conflict", 409)
 		return
@@ -186,6 +187,9 @@ func (s *Store) Create(w http.ResponseWriter, r *http.Request) {
  SELECT $1,$2,coalesce(max(version),0)+1,$3,$4,$5,$6 FROM model_versions WHERE model_id=$2 RETURNING version`, id, mid, prefix, in.Framework, in.VRAM, in.Files).Scan(&version)
 	if err != nil {
 		http.Error(w, "version insert failed", 503)
+		return
+	}
+	if !s.reserve(w, r, len(in.Files), 0) {
 		return
 	}
 	urls := map[string]string{}
@@ -230,6 +234,9 @@ func (s *Store) Finalize(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if !s.reserve(w, r, len(files), len(files)) {
+		return
+	}
 	for _, f := range files {
 		key := "uploads/" + id + "/" + f
 		head, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &s.bucket, Key: &key})
@@ -269,6 +276,9 @@ func (s *Store) Download(w http.ResponseWriter, r *http.Request) {
 	var files []string
 	if s.DB.QueryRow(ctx, "SELECT r2_prefix,files FROM model_versions WHERE id=$1 AND status='ready'", id).Scan(&prefix, &files) != nil {
 		http.NotFound(w, r)
+		return
+	}
+	if !s.reserve(w, r, 0, len(files)) {
 		return
 	}
 	urls := map[string]string{}

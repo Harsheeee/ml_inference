@@ -9,6 +9,7 @@ import (
 
 func TestRejectInvalidUploads(t *testing.T) {
 	for _, body := range []string{
+		`{"slug":"user/a","input_width":4097,"framework":"onnx","hardware_tier":"gpu.small","filenames":["model.onnx"]}`,
 		`{"slug":"demo/mean","framework":"onnx","hardware_tier":"gpu.small","filenames":["model.onnx"]}`,
 		`{"slug":"user/a","framework":"onnx","hardware_tier":"gpu.small","filenames":["model.onnx","../file"]}`,
 		`{"slug":"user/a","framework":"onnx","hardware_tier":"gpu.small","filenames":["model.onnx","model.onnx"]}`,

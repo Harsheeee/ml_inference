@@ -37,7 +37,27 @@ func Auth(secret string, next http.Handler) http.Handler {
 	})
 }
 func (b *Bridge) Heartbeat(w http.ResponseWriter, r *http.Request) {
-	if b.B.Cache.Set(r.Context(), "worker:"+r.Header.Get("X-Worker-ID"), 1, 30*time.Second).Err() != nil {
+	var stats map[string]int
+	if r.ContentLength != 0 && json.NewDecoder(http.MaxBytesReader(w, r.Body, 512)).Decode(&stats) != nil {
+		http.Error(w, "bad heartbeat", 400)
+		return
+	}
+	data, _ := json.Marshal(stats)
+	ctx := r.Context()
+	id := r.Header.Get("X-Worker-ID")
+	if id == "local" {
+		http.Error(w, "reserved worker ID", 400)
+		return
+	}
+	now := time.Now().UnixMilli()
+	_, err := b.B.Cache.TxPipelined(ctx, func(p redis.Pipeliner) error {
+		p.Set(ctx, "worker:"+id, data, 30*time.Second)
+		p.ZRemRangeByScore(ctx, "remote_workers", "-inf", strconv.FormatInt(now, 10))
+		p.ZAdd(ctx, "remote_workers", redis.Z{Score: float64(now + 30000), Member: id})
+		p.Expire(ctx, "remote_workers", time.Minute)
+		return nil
+	})
+	if err != nil {
 		http.Error(w, "unavailable", 503)
 		return
 	}
@@ -48,6 +68,7 @@ type leased struct {
 	Job     api.Job
 	Worker  string
 	Expires int64
+	Started int64
 }
 
 func (b *Bridge) Pull(w http.ResponseWriter, r *http.Request) {
@@ -116,7 +137,8 @@ func (b *Bridge) claim(ctx context.Context, j *api.Job, worker string) (bool, er
 		return false, err
 	}
 	j.Lease = uuid.NewString()
-	l := leased{*j, worker, time.Now().Add(30 * time.Second).UnixMilli()}
+	now := time.Now()
+	l := leased{*j, worker, now.Add(30 * time.Second).UnixMilli(), now.UnixMilli()}
 	raw, _ := json.Marshal(l)
 	_, err = c.TxPipelined(ctx, func(p redis.Pipeliner) error {
 		p.HSet(ctx, "leases", j.ID, raw)
@@ -132,6 +154,52 @@ type output struct {
 	Lease  string          `json:"lease"`
 	Failed bool            `json:"failed"`
 	Result json.RawMessage `json:"result"`
+}
+
+// Bound renewals so a wedged inference thread cannot hold jobs forever.
+func (l *leased) renew(now int64, worker string, o output) bool {
+	if worker != l.Worker || o.Lease != l.Job.Lease || o.ID != l.Job.ID || now >= l.Expires {
+		return false
+	}
+	l.Expires = min(now+30000, l.Started+900000)
+	return l.Expires > now
+}
+
+func (b *Bridge) Renew(w http.ResponseWriter, r *http.Request) {
+	var batch []output
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&batch) != nil || len(batch) < 1 || len(batch) > 8 {
+		http.Error(w, "bad batch", 400)
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	ctx := r.Context()
+	c := b.B.Cache
+	pipe := c.TxPipeline()
+	for _, o := range batch {
+		if len(o.ID) != 32 || o.Lease == "" {
+			http.Error(w, "invalid lease", 400)
+			return
+		}
+		raw, err := c.HGet(ctx, "leases", o.ID).Bytes()
+		var l leased
+		if err != nil && err != redis.Nil {
+			http.Error(w, "unavailable", 503)
+			return
+		}
+		if json.Unmarshal(raw, &l) != nil || !l.renew(time.Now().UnixMilli(), r.Header.Get("X-Worker-ID"), o) {
+			http.Error(w, "stale lease", 409)
+			return
+		}
+		data, _ := json.Marshal(l)
+		pipe.HSet(ctx, "leases", o.ID, data)
+		pipe.ZAdd(ctx, "inflight_leases", redis.Z{Member: o.ID, Score: float64(l.Expires)})
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		http.Error(w, "unavailable", 503)
+		return
+	}
+	w.WriteHeader(204)
 }
 
 func (b *Bridge) Complete(w http.ResponseWriter, r *http.Request) {

@@ -28,6 +28,10 @@ def roundtrip(data):
                           config=Config(retries={"total_max_attempts": 1},
                                         connect_timeout=5, read_timeout=15))
     obj = dict(Bucket=env["R2_BUCKET"], Key=f"benchmark/{uuid4()}.onnx")
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from r2_budget import reserve
+    reserve(env, 1, 1)
     client.put_object(**obj, Body=data, StorageClass="STANDARD")
     try:
         with client.get_object(**obj)["Body"] as stream:

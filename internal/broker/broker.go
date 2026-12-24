@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -23,25 +24,16 @@ type Broker struct {
 	conn     *amqp.Connection
 	ch       *amqp.Channel
 	mu       sync.Mutex
+	closed   bool
+	nextDial time.Time
 	maxDepth int
 	results  *redis.PubSub
 	waiters  sync.Map // result channel name -> buffered wake-up signal
 }
 
 func Open(cache *redis.Client, store *registry.Store) (*Broker, error) {
-	credentials := url.UserPassword(os.Getenv("RABBITMQ_USER"), os.Getenv("RABBITMQ_PASSWORD"))
-	conn, err := amqp.Dial("amqp://" + credentials.String() + "@127.0.0.1:5672/")
-	if err != nil {
-		return nil, err
-	}
-	ch, err := conn.Channel()
-	if err != nil {
-		conn.Close()
-		return nil, err
-	}
-	b := &Broker{Cache: cache, Store: store, conn: conn, ch: ch, maxDepth: 1000}
-	if err = b.setup(); err != nil {
-		b.Close()
+	b := &Broker{Cache: cache, Store: store, maxDepth: 1000}
+	if err := b.connect(); err != nil {
 		return nil, err
 	}
 	b.results = cache.PSubscribe(context.Background(), "result:*")
@@ -52,7 +44,50 @@ func (b *Broker) Close() {
 	if b.results != nil {
 		b.results.Close()
 	}
-	b.conn.Close()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.closed = true
+	if b.conn != nil {
+		b.conn.Close()
+	}
+}
+
+// connect runs under mu after startup. Never replay an uncertain publish.
+func (b *Broker) connect() error {
+	if b.closed {
+		return amqp.ErrClosed
+	}
+	if b.conn != nil && !b.conn.IsClosed() && !b.ch.IsClosed() {
+		return nil
+	}
+	if time.Now().Before(b.nextDial) {
+		return amqp.ErrClosed
+	}
+	b.nextDial = time.Now().Add(time.Second)
+	if b.conn != nil {
+		b.conn.Close()
+	}
+	credentials := url.UserPassword(os.Getenv("RABBITMQ_USER"), os.Getenv("RABBITMQ_PASSWORD"))
+	addr := os.Getenv("RABBITMQ_ADDR")
+	if addr == "" {
+		addr = "127.0.0.1:5672"
+	}
+	conn, err := amqp.DialConfig("amqp://"+credentials.String()+"@"+addr+"/", amqp.Config{Dial: amqp.DefaultDial(4 * time.Second)})
+	if err != nil {
+		return err
+	}
+	ch, err := conn.Channel()
+	if err != nil {
+		conn.Close()
+		return err
+	}
+	b.conn, b.ch = conn, ch
+	if err = b.setup(); err != nil {
+		conn.Close()
+		return err
+	}
+	b.nextDial = time.Time{}
+	return nil
 }
 func (b *Broker) dispatch() {
 	for message := range b.results.Channel() {
@@ -91,6 +126,10 @@ redis.call('ZADD',KEYS[1],ARGV[1],ARGV[2])
 redis.call('EXPIRE',KEYS[1],60)
 return 1`)
 
+func (b *Broker) RemoteWorkers(ctx context.Context) ([]string, error) {
+	return b.Cache.ZRangeByScore(ctx, "remote_workers", &redis.ZRangeBy{Min: strconv.FormatInt(time.Now().UnixMilli()+1, 10), Max: "+inf"}).Result()
+}
+
 func (b *Broker) Submit(ctx context.Context, j api.Job) error {
 	p := registry.Current(ctx)
 	ok, err := allow.Run(ctx, b.Cache, []string{"rpm:" + p.Key}, j.Created, j.ID, p.RPM).Int()
@@ -103,6 +142,9 @@ func (b *Broker) Submit(ctx context.Context, j api.Job) error {
 	model, err := b.Store.Resolve(ctx, j.Model)
 	if err != nil {
 		return err
+	}
+	if model.Width != 0 && len(j.Inputs) != model.Width {
+		return api.ErrInput
 	}
 	j.User, j.Tier, j.Version, j.VRAM = p.User, model.Tier, model.Version, model.VRAM
 	return b.send(ctx, j, false, false)
@@ -135,10 +177,27 @@ func (b *Broker) enqueue(ctx context.Context, j api.Job, retry, dead bool) (*amq
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if err := b.connect(); err != nil {
+		return nil, err
+	}
 	if !retry {
 		q, err := b.ch.QueueInspect(j.Tier)
 		if err != nil {
 			return nil, err
+		}
+		if os.Getenv("REQUIRE_ONLINE_WORKER") == "true" {
+			if j.Tier == "gpu.small" && q.Consumers == 0 {
+				return nil, api.ErrBusy
+			}
+			if j.Tier == "gpu.t4" {
+				workers, err := b.RemoteWorkers(ctx)
+				if err != nil {
+					return nil, err
+				}
+				if len(workers) == 0 {
+					return nil, api.ErrBusy
+				}
+			}
 		}
 		if q.Messages >= b.maxDepth {
 			return nil, api.ErrBusy
@@ -159,7 +218,14 @@ func (b *Broker) enqueue(ctx context.Context, j api.Job, retry, dead bool) (*amq
 	return b.ch.PublishWithDeferredConfirmWithContext(ctx, ex, routing, false, false, amqp.Publishing{
 		ContentType: "application/json", DeliveryMode: amqp.Persistent, MessageId: j.ID, Body: body, Priority: uint8(j.Attempt)})
 }
-func (b *Broker) Channel() (*amqp.Channel, error) { return b.conn.Channel() }
+func (b *Broker) Channel() (*amqp.Channel, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.connect(); err != nil {
+		return nil, err
+	}
+	return b.conn.Channel()
+}
 func (b *Broker) Lookup(ctx context.Context, id string) (json.RawMessage, error) {
 	user, err := b.Cache.Get(ctx, "owner:"+id).Result()
 	if err == redis.Nil {

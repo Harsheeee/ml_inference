@@ -1,0 +1,54 @@
+services:
+  api:
+    build: .
+    environment:
+      REQUIRE_ONLINE_WORKER: ${REQUIRE_ONLINE_WORKER:-false}
+      CONTAINER_BIND: "true"
+      RABBITMQ_ADDR: rabbitmq:5672
+      REDIS_ADDR: redis:6379
+      RABBITMQ_USER: ${RABBITMQ_USER:?}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+      WORKER_SECRET: ${WORKER_SECRET:?}
+      DATABASE_URL: ${DATABASE_URL:?}
+      R2_ENABLED: ${R2_ENABLED:-false}
+      R2_MONTHLY_A: ${R2_MONTHLY_A-10000}
+      R2_MONTHLY_B: ${R2_MONTHLY_B-100000}
+      R2_ENDPOINT: ${R2_ENDPOINT:-}
+      R2_BUCKET: ${R2_BUCKET:-}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+    read_only: true
+    restart: on-failure:5
+    ports:
+      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:9108:9108"
+    depends_on:
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro,Z
+      - prom-data:/prometheus
+    depends_on: [api]
+  grafana:
+    image: grafana/grafana:12.3.1
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./monitoring/provisioning:/etc/grafana/provisioning:ro,Z
+      - ./monitoring/dashboards:/dashboards:ro,Z
+      - grafana-data:/var/lib/grafana
+    depends_on: [prometheus]
+volumes:
+  prom-data:
+  grafana-data:

@@ -11,38 +11,88 @@ from dotenv import load_dotenv
 from worker.engine import Engine
 
 
+def validate_origin(url):
+    parsed = urlsplit(url)
+    if url == "http://127.0.0.1:8000":
+        return
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+            or parsed.path or parsed.query or parsed.fragment or "\\" in url):
+        raise ValueError("Expected an HTTPS origin without a path or credentials")
+
+
+def preflight(engine):
+    sample = {"version_id": "", "model": "demo/remote-double", "inputs": [2, 4]}
+    if engine.run([sample]) != [[4, 8]]:
+        raise RuntimeError("GPU self-test returned an unexpected result")
+
+
 def main():
     load_dotenv(".env")
     url = os.environ["CONTROL_URL"].rstrip("/")
-    if urlsplit(url).scheme != "https" and url != "http://127.0.0.1:8000":
-        raise ValueError("HTTPS required outside loopback")
+    validate_origin(url)
+    minutes = int(os.getenv("WORKER_MINUTES", "0"))
+    deadline = time.monotonic() + 60 * minutes if minutes else None
     headers = {"X-Worker-Secret": os.environ["WORKER_SECRET"],
                "X-Worker-ID": str(uuid.uuid4())}
     engine = Engine(url, headers, cpu=os.getenv("WORKER_CPU") == "1")
 
+    preflight(engine)
+    sessions = threading.local()
+
     def post(path, body=None):
-        response = requests.post(url + "/internal/" + path, headers=headers,
+        if not hasattr(sessions, "client"):
+            sessions.client = requests.Session()
+        response = sessions.client.post(url + "/internal/" + path, headers=headers,
                                  json=body, timeout=10, allow_redirects=False)
+        if response.status_code in (401, 403):
+            raise SystemExit("Worker authentication rejected. Check WORKER_SECRET.")
         if not 200 <= response.status_code < 300:
             raise RuntimeError(response.status_code)
         return response
 
+    for attempt in range(5):
+        try:
+            post("workers/heartbeat", engine.stats())
+            print("Worker online", headers["X-Worker-ID"], flush=True)
+            break
+        except (requests.RequestException, RuntimeError):
+            if attempt == 4:
+                raise SystemExit("Control plane unreachable. Check Internet and tunnel URL.") from None
+            time.sleep(2 ** attempt)
+
+    active = []
+
+    def renew():
+        while True:
+            time.sleep(8)
+            leases = active.copy()
+            if leases:
+                try:
+                    post("jobs/renew", leases)
+                except (requests.RequestException, RuntimeError):
+                    print("Lease renewal failed", flush=True)
+
+    threading.Thread(target=renew, daemon=True).start()
+
     def heartbeat():
         while True:
+            time.sleep(15)
             try:
-                post("workers/heartbeat")
+                post("workers/heartbeat", engine.stats())
             except (requests.RequestException, RuntimeError):
                 print("Heartbeat failed", flush=True)
-            time.sleep(15)
 
     threading.Thread(target=heartbeat, daemon=True).start()
-    while True:
+    failures = 0
+    while deadline is None or time.monotonic() < deadline:
         try:
             jobs = post("jobs/pull?queue=gpu.t4&max_batch=8").json()
+            failures = 0
             if not jobs:
                 time.sleep(.25)
                 continue
             batch = [{"job_id": j["job_id"], "lease": j["lease"]} for j in jobs]
+            active[:] = [item.copy() for item in batch]
             try:
                 for item, result in zip(batch, engine.run(jobs), strict=True):
                     item["result"] = result
@@ -53,7 +103,12 @@ def main():
             post("jobs/complete", batch)
         except (requests.RequestException, RuntimeError, ValueError) as exc:
             print("Bridge error", type(exc).__name__, flush=True)
-            time.sleep(2)
+            failures += 1
+            if deadline and failures >= 8:
+                raise SystemExit("Tunnel unavailable. Restart with a verified origin.") from None
+            time.sleep(min(15, 2 ** min(failures, 4)))
+        finally:
+            active.clear()
 
 
 if __name__ == "__main__":

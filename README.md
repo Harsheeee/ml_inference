@@ -60,19 +60,104 @@ PY
 
 The expected result is [2, 6]. The default prediction limit is 60 per minute per key. At 1,000 queued messages the API also returns HTTP 429 with Retry-After. Metrics flush every 30 seconds or at 50 jobs. Built-in demos have no version and skip database logging.
 
+### Owner analytics
+
+Use the same bearer key as prediction. Only the registered model owner can read these aggregates, including when the model is public. Missing models and other owners' models return 404. Missing or invalid credentials return 401.
+
+| GET path under `/v1/models/{owner}/{slug}` | Response |
+| --- | --- |
+| `/analytics` | Summary across all versions and version count |
+| `/analytics/timeseries` | Chronological series including empty buckets |
+| `/analytics/versions` | Summary for each registered version, including archived and unused versions |
+
+Use `?window=1h`, `24h` (default), `7d` or `30d`. Buckets span one minute, one hour, six hours or one day respectively. Windows roll from the report's UTC start time inclusive to its end time exclusive.
+
+```bash
+.venv/bin/python - <<'END'
+from smoke import load_dotenv, request
+load_dotenv(".env")
+print(request("models/demo/double-small/analytics?window=7d"))
+END
+```
+
+Counts cover persisted completed and failed jobs from all callers by completion time. Retries count once per final job. Built-in demos, pending jobs and rejected requests are excluded. Latencies include queueing, retries and execution for both outcomes. Percentiles use linear interpolation. Rates divide total jobs by seconds in the window or bucket. Empty periods have zero counts and null percentages, latency and last completion. No caller IDs, inputs or outputs are returned.
+
+Allow about a minute for the metrics flush and 30-second owner-specific cache. During database outages the delay can be longer. Existing installations can apply `db/003_analytics.sql` outside a transaction to index completed jobs. Run `LIVE_ANALYTICS_TEST=1 go test -count=1 ./internal/registry -run Analytics` with development Postgres and Redis to verify isolation and aggregates.
+
 ## Remote workers
 
-Start a temporary tunnel with `.venv/bin/cloudflared tunnel --url http://127.0.0.1:8000`. This exposes the authenticated API publicly. Stop it after testing. Open [remote_worker.ipynb](remote_worker.ipynb) in Kaggle or Colab with GPU and Internet enabled. Supply the HTTPS URL and WORKER_SECRET at the prompts. Keep the full .env on the laptop. Regenerate the notebook with `.venv/bin/python -m worker.notebook` after worker changes.
+### Private Kaggle deployment
 
-For a laptop-only test, run `CONTROL_URL=http://127.0.0.1:8000 .venv/bin/python -m worker.remote` and predict with demo/remote-double. The worker sends heartbeats every 15 seconds, pulls batches of up to eight jobs and posts results with unique lease tokens. After 30 seconds an expired lease becomes eligible for recovery. The sweeper checks every five seconds. After three retries a failed job enters inference.dlq.
+Keep the monitored Compose stack running. Install the CLI in the existing venv with `.venv/bin/python -m pip install -r requirements-kaggle.txt`. Add your Kaggle profile handle as KAGGLE_USERNAME and a [Kaggle API token](https://www.kaggle.com/settings/api) as KAGGLE_API_TOKEN to the laptop's ignored .env.
+
+1. Start with an idle gpu.t4 queue and no other remote workers. Run `.venv/bin/python kaggle_worker.py run`. This creates or updates the private `ml-inference-t4-worker` notebook. Save personal edits separately. Keep this process and the laptop online.
+2. The launcher opens a loopback relay and a temporary HTTPS tunnel. It pushes a timed GPU run, waits for a heartbeat and checks one in-memory prediction. Kaggle editor secrets are unnecessary for CLI runs. A private run contains a single-use enrollment code valid for up to 15 minutes. Treat the private notebook as sensitive. The worker exchanges the code over HTTPS for an in-memory token limited to this relay. The relay forwards worker operations and restricts downloads to model versions assigned through its pull route. WORKER_SECRET stays on the laptop.
+3. Use `.venv/bin/python kaggle_worker.py status` for Kaggle's run state and `.venv/bin/python kaggle_worker.py check` for a single test against online remote workers. Inspect worker heartbeats and GPU readings in Grafana. A saved notebook alone does not indicate an online worker.
+4. Stop the Kaggle session when finished and close the local tunnel with Ctrl+C. This invalidates the relay token. Closing the tunnel alone does not cancel a Kaggle session.
+
+The automatic notebook must start within 15 minutes of packaging. Start a fresh deployment if the tunnel changes or that interval expires. Each visible device (up to two) runs an independent worker with its own GPU, heartbeat, disk cache and CUDA self-test. Workers stop pulling after 30 minutes and finish the current batch. The CLI requests a 50-minute session timeout. Adjust the launch parameters in worker/notebook.py and regenerate with `.venv/bin/python -m worker.notebook` after source changes. Two GPU processes can each download a model on their first cache miss. The default check uses in-memory weights and requires no R2 access.
+
+### Verified Kaggle behavior
+
+A private run on 24 December 2026 registered two T4 workers through the temporary relay. Both completed predictions for the registered demo/double-t4 model while the laptop processed demo/local-double. Six registered predictions succeeded with two Class B reservations and no Class A reservations. Grafana's Prometheus data source reported two remote workers and one local worker. This was a functional check. The earlier benchmark tables describe local hardware.
+
+New Kaggle sessions start with empty caches. With R2_ENABLED=false, use demo/remote-double for verification. Registered models require a cached copy on every eligible worker or temporary storage access. A successful in-memory check alone does not verify a registered model.
+
+### Manual and local operation
+
+Run `.venv/bin/python tunnel.py` for an interactive session or add `--check` to verify HTTPS and close it. The helper checks for an unauthenticated 401, falling back to public DNS and curl with TLS verification if local DNS fails. Only use a current tunnel you control. The tunnel exposes the authenticated API publicly. Upload [remote_worker.ipynb](remote_worker.ipynb) manually or use `.venv/bin/python kaggle_worker.py stage` to save it without running. For interactive Kaggle sessions only, enable GPU and Internet, attach WORKER_SECRET under [Add-ons → Secrets](https://github.com/Kaggle/kaggle-cli/blob/main/docs/kernels.md#using-secrets-in-kernels) and paste your current tunnel URL when prompted. Outside Kaggle, the notebook uses a masked secret prompt.
+
+For laptop-only verification, run `CONTROL_URL=http://127.0.0.1:8000 .venv/bin/python -m worker.remote`. The worker sends heartbeats every 15 seconds, pulls up to eight jobs and renews active leases every eight seconds. A lease expires after 30 seconds without renewal or 15 minutes total. The sweeper checks every five seconds. After three retries a failed job enters inference.dlq.
+
+## Run with monitoring
+
+The Compose overlay runs a containerized API instead of the host Go process. Keep the Python worker on the GPU host. Provision the database first. Configure a random GRAFANA_PASSWORD in .env if upgrading an older installation.
+
+```bash
+docker compose -f docker-compose.yml -f compose.monitor.yml up -d --build
+.venv/bin/python -m worker.local
+```
+
+Open [Inference](http://127.0.0.1:3000/d/ml-inference/inference) with username `admin` and GRAFANA_PASSWORD. Grafana applies this initial password when creating its volume. [Prometheus](http://127.0.0.1:9090) scrapes [private metrics](http://127.0.0.1:9108/metrics) every 15 seconds. Only port 8000 belongs on the tunnel. Dashboard request rates and p95 are grouped by HTTP status. A 202 measures submission latency. GPU readings are device-wide samples. Use the same two Compose files with `down` to stop the stack and retain data.
+
+Set REQUIRE_ONLINE_WORKER=true to reject new submissions with 429 and Retry-After when the selected tier lacks a local consumer or recent remote heartbeat. The default preserves offline queues. Jobs remain on their requested hardware tier.
+
+## Operator commands
+
+Run these against an idle development stack. The CLI has direct database privileges. Drain jobs before archiving versions. Rollback restores the target and archives newer ready versions. Archiving preserves objects and history.
+
+```bash
+.venv/bin/python manage.py versions alice/example
+.venv/bin/python manage.py rollback alice/example 1
+.venv/bin/python manage.py restore alice/example 2
+.venv/bin/python manage.py archive alice/example 2
+```
+
+Permanent deletion is optional. On existing installations apply `db/002_purge.sql` once before the first purge. Drain workers, archive the version and verify its UUID with `versions`. With R2 enabled, `.venv/bin/python manage.py purge alice/example 2 --confirm-id VERSION_UUID` permanently removes the archived version's R2 files and preserves audit history. The version becomes unrestorable before deletion begins. Repeat a failed purge to finish cleanup. Local caches and staging objects are separate.
+
+For rotation, put a fresh random token in .env under a new name. Run `.venv/bin/python manage.py rotate OLD_KEY NEW_KEY` to preserve the account and RPM. Update clients to use NEW_KEY. Use `.venv/bin/python manage.py revoke OLD_KEY` for revocation alone. Both invalidate the old cached digest after commit. A failed invalidation can leave cached permissions active for five minutes.
+
+### Monthly storage guard
+
+Redis stores UTC monthly reservations in `r2:reserved:YYYY-MM` with append-only persistence. Defaults are 10,000 Class A and 100,000 Class B. The guard rejects configurations above 190,000 and 1,900,000 respectively. Lower R2_MONTHLY_A and R2_MONTHLY_B in .env as needed. Restart the API after configuration changes. Missing Redis or invalid limits block storage operations.
+
+Each issued PUT or GET URL counts once. Finalization reserves a HEAD and COPY per file. Utilities reserve planned operations before contacting R2. Reservations include failed attempts and unused URLs. Counters begin at deployment. Reused URLs, lost Redis volumes, older usage, other clients and stored bytes can affect billing independently. Keep R2 disabled when unnecessary.
+
+### Import and input shape
+
+Set optional `input_width` during registration to require a fixed number of values (1–4096) before queueing. Omit it or use 0 for variable width. All versions of a slug share this setting.
+
+Install `requirements-import.txt` in the venv for `.venv/bin/python import_weights.py linear.safetensors model.onnx`. A .gguf source also works. The converter supports one dense layer with finite float16/float32 `weight` shaped [outputs, inputs] and optional `bias`. It refuses to overwrite the destination. Quantized weights, tokenizers and general transformer architectures require separate export support. Register the conversion as ONNX.
 
 ## Verification and benchmarks
 
 ```bash
 docker compose config --quiet
-go test -race ./...
+LIVE_REDIS_TEST=1 go test -race ./...
 go vet ./...
 .venv/bin/python -m unittest discover
+.venv/bin/python -m unittest benchmarks.test_r2_stress
+LIVE_ADMIN_TEST=1 .venv/bin/python -m unittest test_manage
 .venv/bin/python -m pip check
 ```
 
@@ -119,13 +204,13 @@ These optional tests contact R2 directly even while the ordinary API has R2_ENAB
 .venv/bin/python -m benchmarks.r2_stress --extended
 ```
 
-Each invocation uploads one temporary Standard object up to 100 KB, compares every download to the original bytes and attempts to delete the object on exit. Each invocation has its own operation counters, enforced before SDK transmission. The default run permits 301 GETs, the extended run 3,000 GETs. Both permit one PUT and one DELETE each. There are no automatic retries. These per-run controls do not account for other applications or previous billing activity.
+Each invocation uploads one temporary Standard object up to 100 KB, compares every download to the original bytes and attempts to delete the object on exit. Each invocation reserves the entire per-run allowance against the shared monthly budget upfront. Each invocation also has its own operation counters, enforced before SDK transmission. The default run permits 301 GETs, the extended run 3,000 GETs. Both permit one PUT and one DELETE each. There are no automatic retries. These per-run controls do not account for other applications or previous billing activity.
 
 The [default report](benchmarks/r2_results.json) includes direct reads, single-item predictions with a fresh download and ONNX session per job, and two 20-second cached runs after a single cache fill. The [extended report](benchmarks/r2_extended.json) warms the connection pool with two reads per thread before measuring 1,024 reads per level. It also exercises dynamic batching with one fresh download per batch of up to eight predictions. All prediction timings include synchronous loopback HTTP, Redis, RabbitMQ and local RTX 2050 execution. The temporary worker uses boto3 for the test object in place of the registry's signed download URL. The first uncached prediction includes GPU initialization. Read percentiles include the full response body. Results depend on object size and network conditions.
 
 ## Operating limits
 
 - Run one control plane and use trusted uploaders and workers. Each worker secret grants access to all ready model downloads. ONNX sessions run on the host without isolation.
-- Use a self-contained model.onnx with one dynamic-batch float32 matrix input and a numeric first output with the same batch dimension. The worker consumes only model.onnx. Sidecar files are stored. The disk cache defaults to ~/.cache/ml-inference and requires manual pruning.
+- Use a self-contained model.onnx with one dynamic-batch float32 matrix input and a numeric first output with the same batch dimension. The worker consumes only model.onnx. Sidecar files are stored. The disk cache defaults to ~/.cache/ml-inference and prunes old UUID-named ONNX files on insertion according to MODEL_CACHE_MB (4096 by default). Allow additional space for one temporary download.
 - GPU eviction uses device 0 memory and model estimates with an 80% target. This is a soft limit. Size models to fit the device and finish remote downloads plus inference within a lease.
-- RabbitMQ delivery is at least once. A crash between publishing and acknowledgment can duplicate work. Restart the API and workers after broker connection loss. Clean up abandoned staging uploads in R2.
+- RabbitMQ delivery is at least once. A crash between publishing and acknowledgment can duplicate work. The API reconnects on demand and the local worker retries after three seconds. The local worker suppresses completed redeliveries for 24 hours. Use one local consumer. Clean up abandoned staging uploads in R2.

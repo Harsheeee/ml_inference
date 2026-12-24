@@ -19,9 +19,35 @@ class LocalTest(unittest.TestCase):
         process_batch(self.channel, [(self.delivery, json.dumps(self.job).encode())],
                       self.cache, self.engine)
 
+    def test_completed_redelivery(self):
+        self.cache.exists.return_value = 1
+        self.engine.run = Mock()
+        self.run_job()
+        self.engine.run.assert_not_called()
+        self.channel.basic_ack.assert_called_once()
+        self.pipe.publish.assert_not_called()
+
+    def test_disk_budget_only_prunes_cached_models(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from uuid import uuid4
+        with TemporaryDirectory() as root:
+            self.engine.root = Path(root)
+            self.engine.disk_limit = 5
+            model = self.engine.root / (str(uuid4()) + ".onnx")
+            other = self.engine.root / "other.onnx"
+            model.write_bytes(b"12345")
+            other.write_bytes(b"abc")
+            with self.assertRaises(ValueError):
+                self.engine.prune(6)
+            self.assertTrue(model.exists())
+            self.engine.prune(1)
+            self.assertFalse(model.exists())
+            self.assertTrue(other.exists())
+
     def test_success(self):
         self.run_job()
-        args, kwargs = self.pipe.set.call_args_list[1]
+        args, kwargs = self.pipe.set.call_args_list[2]
         self.assertEqual(args[0], f"job:{self.job['job_id']}")
         self.assertEqual(json.loads(args[1]), {"status": "completed", "result": 2})
         self.assertEqual(kwargs["ex"], 300)
@@ -42,7 +68,7 @@ class LocalTest(unittest.TestCase):
 
     def test_batch_groups_widths(self):
         engine = Mock(wraps=self.engine)
-        deliveries = [(Mock(delivery_tag=i), json.dumps(dict(self.job, inputs=[1]*width)))
+        deliveries = [(Mock(delivery_tag=i), json.dumps(dict(self.job, job_id=str(i)*32, inputs=[1]*width)))
                       for i, width in enumerate([2, 3, 2])]
         process_batch(self.channel, deliveries, self.cache, engine)
         self.assertEqual([len(call.args[0]) for call in engine.run.call_args_list], [2, 1])
@@ -78,3 +104,34 @@ class LocalTest(unittest.TestCase):
         self.channel.basic_ack.assert_not_called()
         self.assertEqual(self.pipe.publish.call_count, 2)
         self.assertEqual(self.pipe.execute.call_count, 2)
+
+    def test_malformed_deliveries(self):
+        for data in [b"not-json", b"[]", b'{"job_id":12345678901234567890123456789012}',
+                     b'{"job_id":"invalid"}', b'{"job_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","inputs":[NaN],"model":"demo/mean"}']:
+            with self.subTest(data=data):
+                self.channel.reset_mock()
+                process_batch(self.channel, [(self.delivery, data)], self.cache, self.engine)
+                self.channel.basic_reject.assert_called_once_with(delivery_tag=3, requeue=False)
+                self.channel.basic_ack.assert_not_called()
+
+    def test_duplicate_in_batch_executes_once(self):
+        jobs = [(Mock(delivery_tag=i), json.dumps(self.job)) for i in (1, 2)]
+        process_batch(self.channel, jobs, self.cache, self.engine)
+        self.assertEqual(self.channel.basic_ack.call_count, 2)
+        self.pipe.publish.assert_called_once()
+
+    def test_retry_publish_failure_does_not_ack(self):
+        self.engine.run = Mock(side_effect=MemoryError)
+        self.channel.basic_publish.side_effect = ConnectionError
+        with self.assertRaises(ConnectionError):
+            self.run_job()
+        self.channel.basic_ack.assert_not_called()
+        retry = json.loads(self.channel.basic_publish.call_args.args[2])
+        self.assertEqual(retry["attempt"], 1)
+
+    def test_registered_metrics(self):
+        self.job.update(version_id="v1", user_id="user", created_ms=123)
+        self.run_job()
+        key, metric = self.pipe.rpush.call_args.args
+        self.assertEqual(key, "metrics")
+        self.assertEqual(json.loads(metric)["version"], "v1")
