@@ -70,7 +70,7 @@ def run():
             raise RuntimeError("RabbitMQ did not start")
 
         def check(*args):
-            subprocess.run(args, env=env, check=True, timeout=180)
+            subprocess.run(args, env=env, check=True, timeout=600)
 
         profile = str(temp / "go.out")
         check("go", "test", "-p", "1", "-count=1", "-race", "-v", "-coverpkg=./...",

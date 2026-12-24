@@ -226,9 +226,30 @@ func TestIsolatedPlatform(t *testing.T) {
 		if err := s.Flush(ctx, false); err != nil || cache.LLen(ctx, "metrics").Val() != 2 {
 			t.Fatal("premature flush", err)
 		}
+		first, err := cache.LIndex(ctx, "metrics", 0).Result()
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := s.Flush(ctx, true); err != nil || cache.LLen(ctx, "metrics").Val() != 0 {
 			t.Fatal("flush failed", err)
 		}
+		// A process can die after SQL commit but before trimming Redis.
+		// Replaying a full buffer must not duplicate persisted records.
+		for i := 0; i < 50; i++ {
+			if err := cache.RPush(ctx, "metrics", first).Err(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.Flush(ctx, false); err != nil || cache.LLen(ctx, "metrics").Val() != 0 {
+			t.Fatal("automatic flush failed", err)
+		}
+		if err := cache.RPush(ctx, "metrics", "invalid-json").Err(); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Flush(ctx, true); err == nil || cache.LLen(ctx, "metrics").Val() != 1 {
+			t.Fatal("discarded uncommitted metric")
+		}
+		cache.Del(ctx, "metrics")
 		var n int
 		if err := s.DB.QueryRow(ctx, "SELECT count(*) FROM inference_jobs WHERE model_version_id=$1", model.ID).Scan(&n); err != nil || n != 2 {
 			t.Fatal(n, err)

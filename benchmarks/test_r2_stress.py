@@ -43,3 +43,19 @@ class BudgetTests(unittest.TestCase):
             for engine.cold in [True, True, False, False]:
                 engine.session({"model": "demo/digits"})
         self.assertEqual(loads.call_count, 2)
+
+    def test_nearest_rank_and_throughput(self):
+        from benchmarks.r2_stress import summary
+        from unittest.mock import patch
+        with patch("benchmarks.r2_stress.perf_counter", return_value=12):
+            report = summary(list(range(100, 0, -1)), 10, 4)
+        self.assertEqual(report["rps"], 50)
+        for q in (50, 95, 99, 100):
+            self.assertEqual(report[f"p{q}_ms"], q)
+
+    def test_prediction_tolerance(self):
+        from benchmarks.stress import matches
+        self.assertTrue(matches({"status":"completed","result":[1.0001]}, [1]))
+        for result in [[], [1, 1], [float("nan")], [1.1]]:
+            self.assertFalse(matches({"status":"completed","result":result}, [1]))
+        self.assertFalse(matches({"status":"failed","result":[1]}, [1]))

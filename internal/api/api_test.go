@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 type fake struct {
@@ -75,5 +77,53 @@ func TestDigitsWidth(t *testing.T) {
 		} else if w.Code != 400 || f.job.ID != "" {
 			t.Fatal("invalid image admitted")
 		}
+	}
+}
+
+type unavailable struct{ fake }
+
+func (f *unavailable) Lookup(context.Context, string) (json.RawMessage, error) {
+	return nil, context.Canceled
+}
+func (f *unavailable) Wait(context.Context, string) (json.RawMessage, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func TestPublicFailuresAndLimits(t *testing.T) {
+	const predict = "/v1/models/user/fixture/predict"
+	const body = `{"inputs":[1]}`
+	backend := new(unavailable)
+	handler := Handler(backend)
+	for _, tc := range []struct {
+		name, method, path, body string
+		err                      error
+		code                     int
+	}{
+		{"oversized", "POST", predict, strings.Repeat(" ", 65536) + body, nil, 400},
+		{"float overflow", "POST", predict, `{"inputs":[1e100]}`, nil, 400},
+		{"unknown field", "POST", predict, `{"inputs":[1],"user_id":"other"}`, nil, 400},
+		{"max width", "POST", predict, `{"inputs":[` + strings.Repeat("0,", 4095) + "0]}", nil, 202},
+		{"width overflow", "POST", predict, `{"inputs":[` + strings.Repeat("0,", 4096) + "0]}", nil, 400},
+		{"malformed id", "GET", "/v1/jobs/" + strings.Repeat("x", 32), "", nil, 404},
+		{"missing model", "POST", predict, body, pgx.ErrNoRows, 404},
+		{"publish failure", "POST", predict, body, context.Canceled, 503},
+		{"store failure", "GET", "/v1/jobs/" + strings.Repeat("0", 32), "", nil, 503},
+		{"sync timeout", "POST", predict + "?sync=true", body, nil, 202},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend.err = tc.err
+			backend.job = Job{}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body)))
+			if w.Code != tc.code {
+				t.Fatalf("%d: %s", w.Code, w.Body)
+			}
+			if tc.code == 400 && backend.job.ID != "" {
+				t.Fatal("rejected input reached queue")
+			}
+			if tc.code == 202 && (len(backend.job.ID) != 32 || !strings.Contains(w.Body.String(), backend.job.ID)) {
+				t.Fatal("missing pollable id")
+			}
+		})
 	}
 }

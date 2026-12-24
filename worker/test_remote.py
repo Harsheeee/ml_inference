@@ -75,3 +75,33 @@ class RemoteTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "Notebook ended"):
             wait_for_heartbeat({"KAGGLE_USERNAME": "example"}, proc)
         sleep.assert_not_called()
+
+    @patch("worker.fleet.subprocess.check_output", return_value="GPU-A, T4\nGPU-B, T4\n")
+    def test_visibility_filter(self, query):
+        from worker.fleet import devices
+        for value in ("1", "GPU-B"):
+            with patch.dict(os.environ, CUDA_VISIBLE_DEVICES=value):
+                self.assertEqual(devices(), [("GPU-B", "T4")])
+        with patch.dict(os.environ, CUDA_VISIBLE_DEVICES=""):
+            with self.assertRaises(RuntimeError):
+                devices()
+
+    @patch("worker.fleet.devices", return_value=[("GPU-A", "T4"), ("GPU-B", "T4")])
+    @patch("worker.fleet.subprocess.Popen")
+    def test_failed_child_stops_sibling(self, popen, devices):
+        healthy, failed = Mock(), Mock()
+        healthy.poll.return_value = None
+        failed.poll.return_value = 1
+        popen.side_effect = [healthy, failed]
+        with self.assertRaisesRegex(RuntimeError, "early"):
+            launch("https://example.org", "secret")
+        healthy.terminate.assert_called_once()
+        failed.terminate.assert_not_called()
+        healthy.wait.assert_called_once()
+
+    def test_launch_guardrails(self):
+        for options in ({"minutes":0}, {"minutes":181}, {"max_gpus":3}):
+            with self.assertRaises(ValueError):
+                launch("https://example.org", "secret", **options)
+        with self.assertRaises(ValueError):
+            launch("http://example.org", "secret")

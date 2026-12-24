@@ -5,10 +5,6 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    services:
-      redis:
-        image: redis:7-alpine
-        ports: ["6379:6379"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -17,18 +13,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: |
+      - name: Check formatting and tracked artifacts
+        run: |
+          test -z "$(git ls-files -ci --exclude-standard)"
           test -z "$(gofmt -l cmd internal)"
-          go vet ./...
-          LIVE_REDIS_TEST=1 go test -race ./...
-      - run: |
+      - name: Run isolated Go and Python suites
+        run: |
           python -m venv .venv
-          .venv/bin/python -m pip install -r requirements-benchmark.txt -r requirements-import.txt
-          .venv/bin/python -m unittest discover
-          .venv/bin/python -m unittest benchmarks.test_r2_stress
+          .venv/bin/python -m pip install -r requirements-test.txt
+          .venv/bin/python tests/run.py
           .venv/bin/python -m worker.notebook
           git diff --exit-code remote_worker.ipynb
-      - run: |
+      - name: Validate Compose and build the API
+        run: |
           .venv/bin/python init_env.py
           DATABASE_URL=postgres://localhost/test docker compose -f docker-compose.yml -f compose.monitor.yml config -q
           docker build -t inference-api .

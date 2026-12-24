@@ -35,4 +35,24 @@ func TestLiveBudget(t *testing.T) {
 	if c.TTL(ctx, key).Val() <= 0 {
 		t.Fatal("missing expiry")
 	}
+
+	concurrentKey := key + ":concurrent"
+	defer c.Del(ctx, concurrentKey)
+	results := make(chan int, 8)
+	for range 8 {
+		go func() {
+			result, err := reserveScript.Run(ctx, c, []string{concurrentKey}, 1, 1, 3, 4).Int()
+			if err != nil {
+				t.Error(err)
+			}
+			results <- result
+		}()
+	}
+	accepted := 0
+	for range 8 {
+		accepted += <-results
+	}
+	if accepted != 3 || c.HGet(ctx, concurrentKey, "B").Val() != "3" {
+		t.Fatal("concurrent reservation exceeded limit")
+	}
 }

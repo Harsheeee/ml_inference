@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"sync"
@@ -165,10 +166,28 @@ func (l *leased) renew(now int64, worker string, o output) bool {
 	return l.Expires > now
 }
 
-func (b *Bridge) Renew(w http.ResponseWriter, r *http.Request) {
+// Reject malformed batches before any individual lease can be changed.
+func readBatch(w http.ResponseWriter, r *http.Request, limit int64) []output {
 	var batch []output
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&batch) != nil || len(batch) < 1 || len(batch) > 8 {
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	if d.Decode(&batch) != nil || d.Decode(new(any)) != io.EOF || len(batch) < 1 || len(batch) > 8 {
 		http.Error(w, "bad batch", 400)
+		return nil
+	}
+	seen := make(map[string]bool, len(batch))
+	for _, o := range batch {
+		if len(o.ID) != 32 || o.Lease == "" || seen[o.ID] {
+			http.Error(w, "invalid or repeated lease", 400)
+			return nil
+		}
+		seen[o.ID] = true
+	}
+	return batch
+}
+
+func (b *Bridge) Renew(w http.ResponseWriter, r *http.Request) {
+	batch := readBatch(w, r, 8192)
+	if batch == nil {
 		return
 	}
 	b.mu.Lock()
@@ -177,10 +196,6 @@ func (b *Bridge) Renew(w http.ResponseWriter, r *http.Request) {
 	c := b.B.Cache
 	pipe := c.TxPipeline()
 	for _, o := range batch {
-		if len(o.ID) != 32 || o.Lease == "" {
-			http.Error(w, "invalid lease", 400)
-			return
-		}
 		raw, err := c.HGet(ctx, "leases", o.ID).Bytes()
 		var l leased
 		if err != nil && err != redis.Nil {
@@ -203,13 +218,12 @@ func (b *Bridge) Renew(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *Bridge) Complete(w http.ResponseWriter, r *http.Request) {
-	var batch []output
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&batch) != nil || len(batch) < 1 || len(batch) > 8 {
-		http.Error(w, "bad batch", 400)
+	batch := readBatch(w, r, 4<<20)
+	if batch == nil {
 		return
 	}
 	for _, o := range batch {
-		if len(o.ID) != 32 || o.Lease == "" || (!o.Failed && (len(o.Result) == 0 || string(o.Result) == "null")) {
+		if !o.Failed && (len(o.Result) == 0 || string(o.Result) == "null") {
 			http.Error(w, "invalid result", 400)
 			return
 		}

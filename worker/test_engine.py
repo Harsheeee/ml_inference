@@ -100,3 +100,13 @@ class EngineTest(unittest.TestCase):
         self.engine.memory = Mock(return_value=Mock(used=5, total=20))
         with patch("pynvml.nvmlDeviceGetUtilizationRates", return_value=Mock(gpu=40)):
             self.assertEqual(self.engine.stats(), {"memory": 25, "compute": 40})
+
+    @unittest.skipUnless(os.getenv("TEST_CUDA") == "1", "optional CUDA hardware test")
+    def test_cuda_fixture(self):
+        with patch.dict(os.environ, MODEL_CACHE=str(self.root)):
+            engine = Engine("https://bridge.test", {})
+        job = dict(self.job, model="demo/remote-double", version_id="")
+        self.assertEqual(engine.run([job, job]), [[2, 4], [2, 4]])
+        self.assertEqual(engine.session(job).get_providers()[0], "CUDAExecutionProvider")
+        self.assertIn("memory", engine.stats())
+        self.get.assert_not_called()

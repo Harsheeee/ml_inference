@@ -3,6 +3,7 @@ package leases
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -51,5 +52,18 @@ func TestRenew(t *testing.T) {
 	l.Expires = 900000
 	if !l.renew(899999, "w", o) || l.Expires != 900100 || l.renew(900100, "w", o) {
 		t.Fatal("renewal cap failed")
+	}
+}
+
+func TestInvalidBatch(t *testing.T) {
+	one := `{"job_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","lease":"a","result":[3]}`
+	for _, body := range []string{"", "[]", "null", "[{}]", "[" + one + "," + one + "]", "[" + one + "]{}", "[" + strings.Repeat(one+",", 8) + one + "]"} {
+		for _, handler := range []http.HandlerFunc{new(Bridge).Complete, new(Bridge).Renew} {
+			w := httptest.NewRecorder()
+			handler(w, httptest.NewRequest("POST", "/", strings.NewReader(body)))
+			if w.Code != 400 {
+				t.Errorf("expected 400 for %s, got %d", body, w.Code)
+			}
+		}
 	}
 }

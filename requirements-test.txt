@@ -1,1 +1,3 @@
+-r requirements-benchmark.txt
+-r requirements-import.txt
 coverage>=7,<8

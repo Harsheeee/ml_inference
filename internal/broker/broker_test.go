@@ -107,3 +107,44 @@ func TestLiveResultDelivery(t *testing.T) {
 		t.Fatal("missed cached result")
 	}
 }
+
+func TestIsolatedReconnectAndSlidingWindow(t *testing.T) {
+	if os.Getenv("ISOLATED_STACK") != "1" {
+		t.Skip("run tests/run.py")
+	}
+	c := redis.NewClient(&redis.Options{Addr: os.Getenv("REDIS_ADDR")})
+	defer c.Close()
+	ctx := context.Background()
+	key := "rpm:" + uuid.NewString()
+	for i, tc := range []struct{ at, want int }{{100000, 1}, {100001, 1}, {159999, 0}, {160000, 1}, {160001, 1}} {
+		actual, err := allow.Run(ctx, c, []string{key}, tc.at, i, 2).Int()
+		if err != nil || actual != tc.want {
+			t.Fatal(tc, actual, err)
+		}
+	}
+	b, err := Open(c, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	old := b.conn
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ch, err := b.Channel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ch.Close()
+	if old == b.conn {
+		t.Fatal("reused dead connection")
+	}
+	if _, err = ch.QueueInspect("gpu.t4"); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err = b.Wait(cancelled, uuid.NewString()); err == nil {
+		t.Fatal("wait ignored cancellation")
+	}
+}

@@ -19,3 +19,29 @@ Thumbs.db
 .idea/
 /AGENTS.md
 /details.txt
+
+# Local credentials, notebooks exported by Kaggle and tunnel state
+.kaggle/
+kaggle.json
+access_token
+access_token_cache.json
+.cloudflared/
+*.pem
+*.key
+*.p12
+*.pfx
+.envrc
+/kernel-metadata.json
+/ml-inference-t4-worker.ipynb
+
+# Test, build and coverage artifacts
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.ruff_cache/
+.mypy_cache/
+*.test
+*.prof
+/build/
+/dist/

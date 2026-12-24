@@ -1,6 +1,34 @@
-# Distributed ML inference
+# Distributed ML Inference
 
-The Go API runs on loopback port 8000. RabbitMQ routes requests to a local Python worker or to an authenticated HTTPS worker. Redis holds job state, results, leases and buffered metrics. Prisma Postgres stores users, hashed keys, model versions and job history. Cloudflare R2 holds model files.
+Serve ONNX models from a local GPU and remote Kaggle workers through one Go API. Clients can wait for a prediction or poll for a result. Model owners can query usage, latency percentiles and failures by version.
+
+[Setup](#setup) · [API](#api-reference) · [Kaggle](#private-kaggle-deployment) · [Monitoring](#run-with-monitoring) · [Tests](#full-isolated-test-suite) · [Contributing](CONTRIBUTING.md)
+
+```mermaid
+flowchart LR
+    Client --> API[Go API]
+    API --> MQ[RabbitMQ]
+    MQ --> Local[Local Python worker]
+    Remote[Kaggle workers] <-->|HTTPS relay| API
+    API --> Redis[(Redis)]
+    Local --> Redis
+    API --> DB[(Postgres)]
+    Local --> R2[Optional R2 storage]
+    Remote --> R2
+    Grafana --> Prometheus --> API
+```
+
+The API uses port 8000. RabbitMQ routes jobs by hardware tier. Redis holds leases, short-lived results and buffered metrics. Postgres stores accounts, model versions and job history. The monitoring listener stays separate from the public API.
+
+## Try the tests without cloud credentials
+
+With Go 1.25+, Python 3.12 and Docker installed, run the isolated suite from the repository root. It creates temporary services and needs no GPU or application credentials.
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements-test.txt
+.venv/bin/python tests/run.py
+```
 
 ## Setup
 
@@ -30,7 +58,7 @@ In another terminal, start the local worker with `.venv/bin/python -m worker.loc
 
 ## Model uploads and predictions
 
-**R2 is disabled by default.** The built-in demo/local-double and demo/remote-double generate the ONNX model in memory. Smoke tests, benchmarks, and the chaos test require no R2 calls. Registered models already in the local disk cache can still run. Cache misses cannot obtain new download URLs while R2 is disabled.
+**R2 is disabled by default.** The built-in demo/local-double and demo/remote-double generate the ONNX model in memory. The smoke test, local benchmarks and chaos test use no R2 calls. The optional live R2 benchmarks contact storage even with this switch off. Registered models already in the local disk cache can still run. Cache misses cannot obtain new download URLs while R2 is disabled.
 
 ### Optional storage access
 
@@ -44,7 +72,7 @@ Use bearer authentication on all public routes.
 
 | Request | Behavior |
 | --- | --- |
-| POST /v1/models | Accept slug, framework, hardware_tier, filenames, task_type, vram_mb_estimate and is_public. Return a version ID and 10-minute PUT URLs. |
+| POST /v1/models | Accept slug, framework, hardware_tier, filenames, task_type, vram_mb_estimate, input_width and is_public. Return a version ID and 10-minute PUT URLs. |
 | POST /v1/models/{id}/finalize | Check uploaded files, copy them to the version prefix, mark ready and invalidate cached routing. |
 | GET /v1/models | List up to 100 visible ready models. Pass the last slug as the after query parameter for another page. |
 | POST /v1/models/{owner}/{slug}/predict | Submit 1–4096 numbers as inputs. Return HTTP 202 and a job ID. Add ?sync=true to wait up to 15 seconds. |
@@ -88,7 +116,7 @@ Allow about a minute for the metrics flush and 30-second owner-specific cache. D
 
 ### Private Kaggle deployment
 
-Keep the monitored Compose stack running. Install the CLI in the existing venv with `.venv/bin/python -m pip install -r requirements-kaggle.txt`. Add your Kaggle profile handle as KAGGLE_USERNAME and a [Kaggle API token](https://www.kaggle.com/settings/api) as KAGGLE_API_TOKEN to the laptop's ignored .env.
+Keep the [monitored Compose stack](#run-with-monitoring) running. Install [cloudflared](https://github.com/cloudflare/cloudflared/releases) for your platform and make it executable at `.venv/bin/cloudflared`. The launcher also uses `curl` for its DNS fallback. Install the CLI in the existing venv with `.venv/bin/python -m pip install -r requirements-kaggle.txt`. Add your Kaggle profile handle as KAGGLE_USERNAME and a [Kaggle API token](https://www.kaggle.com/settings/api) as KAGGLE_API_TOKEN to the laptop's ignored .env.
 
 1. Start with an idle gpu.t4 queue and no other remote workers. Run `.venv/bin/python kaggle_worker.py run`. This creates or updates the private `ml-inference-t4-worker` notebook. Save personal edits separately. Keep this process and the laptop online.
 2. The launcher opens a loopback relay and a temporary HTTPS tunnel. It pushes a timed GPU run, waits for a heartbeat and checks one in-memory prediction. Kaggle editor secrets are unnecessary for CLI runs. A private run contains a single-use enrollment code valid for up to 15 minutes. Treat the private notebook as sensitive. The worker exchanges the code over HTTPS for an in-memory token limited to this relay. The relay forwards worker operations and restricts downloads to model versions assigned through its pull route. WORKER_SECRET stays on the laptop.
@@ -150,6 +178,21 @@ Set optional `input_width` during registration to require a fixed number of valu
 Install `requirements-import.txt` in the venv for `.venv/bin/python import_weights.py linear.safetensors model.onnx`. A .gguf source also works. The converter supports one dense layer with finite float16/float32 `weight` shaped [outputs, inputs] and optional `bias`. It refuses to overwrite the destination. Quantized weights, tokenizers and general transformer architectures require separate export support. Register the conversion as ONNX.
 
 ## Verification and benchmarks
+
+### Full isolated test suite
+
+Run from the repository root with Docker running. No application credentials are required.
+
+```bash
+.venv/bin/python -m pip install -r requirements-test.txt
+.venv/bin/python tests/run.py
+```
+
+The runner creates disposable Postgres, Redis and RabbitMQ containers on random loopback ports. It runs the migrations, Go tests with race detection, vet, Python unit and integration tests, and offline benchmark checks. The S3 fixture runs on loopback. Tests do not start Kaggle jobs, issue real R2 requests or run load benchmarks. The runner prints statement coverage and removes its containers on exit. Python coverage includes application and operator modules and excludes benchmarks and tests.
+
+For a CUDA-capable installation with requirements-cuda.txt installed, use `TEST_CUDA=1 .venv/bin/python tests/run.py` to include the hardware inference check. The default run uses CPU inference and skips that check. CI uses the default run.
+
+### Individual checks against development services
 
 ```bash
 docker compose config --quiet
