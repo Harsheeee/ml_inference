@@ -2,13 +2,106 @@
 
 Send numbers to a model, retrieve a prediction, or publish your own ONNX model. This guide covers the public API. The worker relay and monitoring service use separate interfaces.
 
-[First prediction](#first-prediction) · [Endpoints](#endpoints) · [Python client](#python-client) · [Publish a model](#publish-a-model) · [Analytics](#owner-analytics) · [Errors](#errors-and-retries)
+[Sign up](#accounts-and-sign-in) · [First prediction](#first-prediction) · [Endpoints](#endpoints) · [Python client](#python-client) · [Publish a model](#publish-a-model) · [Analytics](#owner-analytics) · [Errors](#errors-and-retries)
 
 Import [openapi.yaml](openapi.yaml) into Postman or Swagger Editor to explore the request and response schemas. Set your server URL and bearer token in your client. Keep credentials out of shared collections.
 
+## Accounts and sign-in
+
+Use the operator's HTTPS base URL ending in `/v1`. For local development, use `http://127.0.0.1:8000/v1`. Existing API key holders can skip to [First prediction](#first-prediction). Operator-provisioned accounts remain key-only. A signup or reset request cannot claim one.
+
+### Register and verify your email
+
+Use Bash, curl and jq. The commands read passwords and tokens interactively. Run them in the same terminal. Choose a password of at least 12 characters and at most 256 UTF-8 bytes.
+
+```bash
+BASE_URL=http://127.0.0.1:8000/v1
+post_auth() {
+  curl -fsS -H 'Content-Type: application/json' --data-binary @- "$BASE_URL/auth/$1"
+}
+read -rp 'Email: ' email
+read -rsp 'Password: ' password; echo
+credentials() {
+  printf '%s' "$password" | jq -Rs --arg email "$email" '{email:$email,password:.}'
+}
+credentials | post_auth register
+```
+
+HTTP 202 means the request was accepted. Eligible addresses receive a single-use verification token valid for 15 minutes. Enter the token and confirm the original password. If it expires, repeat registration. A 503 may mean the operator has not configured email delivery.
+
+```bash
+read -rsp 'Verification token: ' code; echo
+printf '%s' "$password" | jq -Rs --arg token "$code" '{token:$token,password:.}' | post_auth verify-email
+unset code
+```
+
+Successful verification returns HTTP 204 with an empty body. Now sign in.
+
+```bash
+session=$(credentials | post_auth login)
+unset password
+access=$(jq -er '.access_token' <<<"$session")
+account() {
+  curl -fsS -H "Authorization: Bearer $access" -H 'Content-Type: application/json' "$@"
+}
+account "$BASE_URL/users/me"
+account -X PATCH "$BASE_URL/users/me" -d '{"display_name":"Alice"}'
+```
+
+Login returns `access_token`, `refresh_token`, `token_type` (`Bearer`) and `expires_in` (seconds). Use the access token for interactive requests. The profile includes `id`, `email`, `display_name`, `created_at` and `account_rpm`. Only the display name can be changed, up to 80 characters.
+
+### Create an application key
+
+```bash
+created=$(account "$BASE_URL/api-keys" -d '{"name":"prediction-service"}')
+key_id=$(jq -er '.id' <<<"$created")
+API_KEY=$(jq -er '.api_key' <<<"$created")
+unset created
+account "$BASE_URL/api-keys" | jq .
+```
+
+Save the secret in your application's private `.env` as `API_KEY` or use a secret manager. It is returned **only once**. The list shows `id`, `name`, `created_at`, `rate_limit_rpm` and `is_active`. Key names must contain 1–80 characters. New accounts share 60 prediction submissions per minute across all sessions and keys. Model visibility, ownership and job access follow the account.
+
+### Refresh, sign out and revoke keys
+
+Access tokens last up to 15 minutes. Refresh before expiry or after a 401. Each successful refresh replaces both tokens and immediately invalidates the previous pair. Serialize refresh requests. Sign in again seven days after login.
+
+```bash
+next=$(jq '{refresh_token}' <<<"$session" | post_auth refresh) && session=$next
+access=$(jq -er '.access_token' <<<"$session")
+unset next
+```
+
+To revoke an application key, use `account -X DELETE "$BASE_URL/api-keys/$key_id"`. To end the current login session, use `account -X POST "$BASE_URL/auth/logout"` and clear `session` and `access`. Both operations return 204. API keys remain active until revoked, including after logout and password reset.
+
+### Recover a password
+
+Send `{"email":"alice@example.org"}` to `POST /auth/forgot-password`. The server returns 202 regardless of account existence. Verified accounts receive a single-use reset token. Within 15 minutes, send `{"token":"<emailed token>","password":"<new password>"}` to `POST /auth/reset-password`. HTTP 204 ends all login sessions and invalidates outstanding reset tokens. Sign in again and review the account's API keys.
+
+### Account endpoints
+
+Send JSON bodies up to 8 KiB. The first six routes need no Authorization header. All other account routes require an access JWT. API keys cannot change accounts or manage keys.
+
+| Method and path under `/v1` | Body fields | Success |
+| --- | --- | --- |
+| POST `/auth/register` | email, password | 202 · Request accepted |
+| POST `/auth/verify-email` | token, password | 204 · Account verified |
+| POST `/auth/login` | email, password | 200 · Token pair |
+| POST `/auth/refresh` | refresh_token | 200 · Replacement pair |
+| POST `/auth/forgot-password` | email | 202 · Request accepted |
+| POST `/auth/reset-password` | token, password | 204 · Password changed |
+| POST `/auth/logout` | None | 204 · Session ended |
+| GET `/users/me` | None | 200 · Profile |
+| PATCH `/users/me` | display_name | 200 · Updated profile |
+| POST `/api-keys` | name | 201 · Metadata and secret |
+| GET `/api-keys` | None | 200 · Metadata array |
+| DELETE `/api-keys/{id}` | None | 204 · Revoked |
+
+Invalid or expired email tokens return 400. Invalid credentials and expired session tokens return 401. Login allows five attempts per email per minute. Follow `Retry-After` on 429.
+
 ## First prediction
 
-Ask your operator for the API base URL and a personal API key. Use HTTPS outside localhost. For a local installation, follow [Setup](../README.md#setup), provision the key and start the API and a local worker. The worker can run on CPU with `WORKER_CPU=1 .venv/bin/python -m worker.local`. The example needs no model upload or R2 access.
+Use your new key or a key supplied by the operator. Use HTTPS outside localhost. For a local installation, follow [Setup](../README.md#setup), provision the key and start the API and a local worker. The worker can run on CPU with `WORKER_CPU=1 .venv/bin/python -m worker.local`. The example needs no model upload or R2 access.
 
 These Bash examples use curl and jq. Replace the local URL with your operator's URL ending in `/v1` if needed. From the repository root, the following snippet loads only `API_KEY` from your private, untracked `.env`. If you're using a hosted API without a repository checkout, replace the `API_KEY=...` line with `read -rs -p 'API key: ' API_KEY` and enter your key at the prompt.
 
@@ -32,7 +125,7 @@ A successful HTTP 200 response looks like this.
 
 ## Endpoints
 
-All paths below start at `/v1`. Every request requires `Authorization: Bearer <API_KEY>`, including requests to public models. Send JSON bodies with `Content-Type: application/json`. A model named `alice/double` uses `alice` for `{owner}` and `double` for `{slug}`. Keep the slash between them.
+All paths below start at `/v1`. Every model and job request requires `Authorization: Bearer <API_KEY>` or `Authorization: Bearer <access_token>`, including requests to public models. Send JSON bodies with `Content-Type: application/json`. A model named `alice/double` uses `alice` for `{owner}` and `double` for `{slug}`. Keep the slash between them.
 
 | Method | Path | Success |
 | --- | --- | --- |
@@ -220,4 +313,4 @@ Errors usually have plain-text bodies. Check the HTTP status before parsing JSON
 | 429 | Prediction limits, queue pressure or offline-worker checks can trigger this. Honor `Retry-After` in seconds. For a monthly storage budget error, stop and contact the operator. |
 | 500, 502, 503 | Check service availability. A disabled R2 integration returns 503 for registration and finalization. Retry reads with bounded backoff. |
 
-The default prediction allowance is 60 per minute per key and can vary by deployment. There is no client idempotency key. Repeating a POST after a network timeout may duplicate work. Keep any returned job ID and poll it first.
+Provisioned keys default to 60 predictions per minute per key. Self-service accounts also have a shared account limit. There is no client idempotency key. Repeating a POST after a network timeout may duplicate work. Keep any returned job ID and poll it first.

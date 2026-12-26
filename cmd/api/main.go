@@ -9,6 +9,7 @@ import (
 
 	"github.com/joho/godotenv"
 	"github.com/redis/go-redis/v9"
+	"ml-inference/internal/account"
 	"ml-inference/internal/api"
 	"ml-inference/internal/broker"
 	"ml-inference/internal/leases"
@@ -93,6 +94,8 @@ func routes(b *broker.Broker, bridge *leases.Bridge) (http.Handler, http.Handler
 	internal.HandleFunc("GET /internal/models/{id}", store.Download)
 	root := http.NewServeMux()
 	root.Handle("/internal/", leases.Auth(os.Getenv("WORKER_SECRET"), internal))
-	root.Handle("/v1/", store.Auth(public))
+	accounts := account.New(store.DB, b.Cache)
+	accounts.Register(root)
+	root.Handle("/v1/", accounts.Access(public, store.Auth(public)))
 	return monitor.Handlers(b, root)
 }

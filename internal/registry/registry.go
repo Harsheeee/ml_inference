@@ -55,10 +55,14 @@ func Open(ctx context.Context, cache *redis.Client) (*Store, error) {
 }
 
 type Principal struct {
-	User, Key string
-	RPM       int
+	User, Key       string
+	RPM, AccountRPM int
 }
 type principalKey struct{}
+
+func WithPrincipal(ctx context.Context, p Principal) context.Context {
+	return context.WithValue(ctx, principalKey{}, p)
+}
 
 func Current(ctx context.Context) Principal { return ctx.Value(principalKey{}).(Principal) }
 
@@ -83,9 +87,17 @@ func (s *Store) Auth(next http.Handler) http.Handler {
 			return
 		}
 		digest := sha256.Sum256([]byte(token))
-		p, err := cached(r.Context(), s, fmt.Sprintf("auth:%x", digest), func(p *Principal) error {
-			return s.DB.QueryRow(r.Context(), "SELECT user_id::text,id::text,rate_limit_rpm FROM api_keys WHERE key_hash=$1 AND is_active", digest[:]).Scan(&p.User, &p.Key, &p.RPM)
-		})
+		load := func(p *Principal) error {
+			return s.DB.QueryRow(r.Context(), "SELECT k.user_id::text,k.id::text,k.rate_limit_rpm,coalesce(u.account_rpm,0) FROM api_keys k JOIN users u ON u.id=k.user_id WHERE k.key_hash=$1 AND k.is_active", digest[:]).Scan(&p.User, &p.Key, &p.RPM, &p.AccountRPM)
+		}
+		var p Principal
+		var err error
+		// Managed keys are revocable by the owner. Check their current state.
+		if strings.HasPrefix(token, "ml_live_") {
+			err = load(&p)
+		} else {
+			p, err = cached(r.Context(), s, fmt.Sprintf("auth:%x", digest), load)
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			http.Error(w, "unauthorized", 401)
 			return

@@ -115,6 +115,14 @@ func TestIsolatedReconnectAndSlidingWindow(t *testing.T) {
 	c := redis.NewClient(&redis.Options{Addr: os.Getenv("REDIS_ADDR")})
 	defer c.Close()
 	ctx := context.Background()
+	group := "account-rpm:" + uuid.NewString()
+	for i, want := range []int{1, 1, 0} {
+		// Separate credentials must share the account ceiling.
+		actual, err := allow.Run(ctx, c, []string{"rpm:" + uuid.NewString(), group}, 100000, i, 60, 2).Int()
+		if err != nil || actual != want {
+			t.Fatal("account quota", actual, err)
+		}
+	}
 	key := "rpm:" + uuid.NewString()
 	for i, tc := range []struct{ at, want int }{{100000, 1}, {100001, 1}, {159999, 0}, {160000, 1}, {160001, 1}} {
 		actual, err := allow.Run(ctx, c, []string{key}, tc.at, i, 2).Int()

@@ -20,11 +20,15 @@ def main():
     with psycopg.connect(env["DATABASE_URL"], autocommit=True) as conn:
         if not conn.execute("SELECT count(*) FROM pg_tables WHERE schemaname='public'").fetchone()[0]:
             conn.execute(Path("db/001_init.sql").read_text())
+        conn.execute(Path("db/004_accounts.sql").read_text())
         with conn.transaction():
-            uid, = conn.execute("""
+            user = conn.execute("""
                 INSERT INTO users(email,password_hash) VALUES (%s,'!')
-                ON CONFLICT(email) DO UPDATE SET email=excluded.email RETURNING id
+                ON CONFLICT(email) DO UPDATE SET email=excluded.email WHERE users.verified_at IS NULL RETURNING id
             """, (args.email,)).fetchone()
+            if not user:
+                raise SystemExit("Cannot provision a self-service account")
+            uid, = user
             row = conn.execute("""
                 INSERT INTO api_keys(user_id,key_hash,rate_limit_rpm) VALUES (%s,%s,%s)
                 ON CONFLICT(key_hash) DO UPDATE SET rate_limit_rpm=excluded.rate_limit_rpm

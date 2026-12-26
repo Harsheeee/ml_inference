@@ -56,6 +56,32 @@ Provisioning creates the schema in an empty public database and registers the SH
 
 In another terminal, start the local worker with `.venv/bin/python -m worker.local`. In a third terminal run `.venv/bin/python smoke.py` to verify the built-in arithmetic demo. Stop processes with Ctrl+C and use `docker compose down` to retain data volumes. The management UI is at http://127.0.0.1:15672.
 
+## Self-service accounts
+
+Follow the [account guide](docs/API.md#accounts-and-sign-in) to register, verify an email address, sign in and issue application keys. Existing provisioned keys keep working. Their accounts stay key-only. Keep this service restricted to trusted users because workers execute uploaded models on the host.
+
+New installations get a random `JWT_SECRET` from `init_env.py` and the account schema from `provision.py`. For existing installations, apply [004_accounts.sql](db/004_accounts.sql) before updating the API. Generate a unique random secret once if missing.
+
+```bash
+.venv/bin/python - <<'PYTHON'
+from pathlib import Path
+import secrets
+from dotenv import dotenv_values
+import psycopg
+
+env = dotenv_values(".env")
+with psycopg.connect(env["DATABASE_URL"], autocommit=True) as db:
+    db.execute(Path("db/004_accounts.sql").read_text())
+if not env.get("JWT_SECRET"):
+    with open(".env", "a") as out:
+        out.write("\nJWT_SECRET=" + secrets.token_hex(32) + "\n")
+PYTHON
+```
+
+Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD` and `SMTP_FROM` in the private `.env`. Use a verified sender and an SMTP account supporting AUTH PLAIN over STARTTLS (587) or implicit TLS (465). Restart the API after changes. For the monitored stack run `docker compose -f docker-compose.yml -f compose.monitor.yml up -d --build api`. Without mail configuration, signup and forgot-password return 503. Delivery runs asynchronously. Check API logs for failed deliveries and repeat the request if needed.
+
+The API uses Argon2id password hashes, signed access JWTs and database-backed sessions. Refresh and email tokens and API keys are stored as digests. Authentication limits use Redis and the direct peer IP, so clients behind a shared proxy may share an IP allowance. Use HTTPS for client traffic and avoid logging credentials or request bodies.
+
 ## Model uploads and predictions
 
 **R2 is disabled by default.** The built-in demo/local-double and demo/remote-double generate the ONNX model in memory. The smoke test, local benchmarks and chaos test use no R2 calls. The optional live R2 benchmarks contact storage even with this switch off. Registered models already in the local disk cache can still run. Cache misses cannot obtain new download URLs while R2 is disabled.
@@ -70,7 +96,7 @@ Only enable storage if you accept usage-based billing. Use bucket-scoped read/wr
 
 Start with the [API guide](docs/API.md) for runnable curl and Python examples, or import the [OpenAPI specification](docs/openapi.yaml) into your API client.
 
-Use bearer authentication on all public routes.
+Use a bearer access token or API key on all model and job routes.
 
 | Request | Behavior |
 | --- | --- |

@@ -120,10 +120,14 @@ func (b *Broker) setup() error {
 }
 
 var allow = redis.NewScript(`
-redis.call('ZREMRANGEBYSCORE',KEYS[1],'-inf',ARGV[1]-60000)
-if redis.call('ZCARD',KEYS[1]) >= tonumber(ARGV[3]) then return 0 end
-redis.call('ZADD',KEYS[1],ARGV[1],ARGV[2])
-redis.call('EXPIRE',KEYS[1],60)
+for i,key in ipairs(KEYS) do
+  redis.call('ZREMRANGEBYSCORE',key,'-inf',ARGV[1]-60000)
+  if redis.call('ZCARD',key) >= tonumber(ARGV[i+2]) then return 0 end
+end
+for _,key in ipairs(KEYS) do
+  redis.call('ZADD',key,ARGV[1],ARGV[2])
+  redis.call('EXPIRE',key,60)
+end
 return 1`)
 
 func (b *Broker) RemoteWorkers(ctx context.Context) ([]string, error) {
@@ -132,7 +136,11 @@ func (b *Broker) RemoteWorkers(ctx context.Context) ([]string, error) {
 
 func (b *Broker) Submit(ctx context.Context, j api.Job) error {
 	p := registry.Current(ctx)
-	ok, err := allow.Run(ctx, b.Cache, []string{"rpm:" + p.Key}, j.Created, j.ID, p.RPM).Int()
+	keys := []string{"rpm:" + p.Key}
+	if p.AccountRPM > 0 {
+		keys = append(keys, "account-rpm:"+p.User)
+	}
+	ok, err := allow.Run(ctx, b.Cache, keys, j.Created, j.ID, p.RPM, p.AccountRPM).Int()
 	if err != nil {
 		return err
 	}
