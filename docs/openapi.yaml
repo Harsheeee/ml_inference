@@ -1,0 +1,773 @@
+openapi: 3.1.0
+info:
+  title: Distributed ML Inference API
+  version: 1.0.0
+  description: Public model, prediction and analytics endpoints. Authenticate with a provisioned API key.
+servers:
+- url: http://127.0.0.1:8000/v1
+  description: Local API
+security:
+- bearerKey: []
+paths:
+  /models:
+    get:
+      operationId: listModels
+      tags:
+      - Models
+      summary: List visible ready models in slug order
+      responses:
+        '200':
+          description: Latest ready version of each model
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Model'
+                maxItems: 100
+        '401':
+          description: Missing or invalid bearer key
+          content:
+            text/plain:
+              schema:
+                type: string
+        '500':
+          description: Invalid stored record
+          content:
+            text/plain:
+              schema:
+                type: string
+        '503':
+          description: Dependency unavailable or storage disabled
+          content:
+            text/plain:
+              schema:
+                type: string
+      parameters:
+      - $ref: '#/components/parameters/after'
+    post:
+      operationId: registerModel
+      tags:
+      - Models
+      summary: Create an uploading version (8 KiB metadata limit)
+      responses:
+        '201':
+          description: Upload each file before finalizing
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Upload'
+        '400':
+          description: Invalid JSON, metadata, inputs or query
+          content:
+            text/plain:
+              schema:
+                type: string
+        '401':
+          description: Missing or invalid bearer key
+          content:
+            text/plain:
+              schema:
+                type: string
+        '409':
+          description: Metadata conflict or missing or empty upload
+          content:
+            text/plain:
+              schema:
+                type: string
+        '429':
+          description: Limit exceeded
+          content:
+            text/plain:
+              schema:
+                type: string
+        '503':
+          description: Dependency unavailable or storage disabled
+          content:
+            text/plain:
+              schema:
+                type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Registration'
+  /models/{version_id}/finalize:
+    post:
+      operationId: finalizeModel
+      tags:
+      - Models
+      summary: Finalize your uploaded version
+      responses:
+        '200':
+          description: Ready for inference
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                properties:
+                  status:
+                    type: string
+                    enum:
+                    - ready
+        '401':
+          description: Missing or invalid bearer key
+          content:
+            text/plain:
+              schema:
+                type: string
+        '404':
+          description: Missing, expired or inaccessible resource
+          content:
+            text/plain:
+              schema:
+                type: string
+        '409':
+          description: Metadata conflict or missing or empty upload
+          content:
+            text/plain:
+              schema:
+                type: string
+        '429':
+          description: Limit exceeded
+          content:
+            text/plain:
+              schema:
+                type: string
+        '502':
+          description: Storage copy failed
+          content:
+            text/plain:
+              schema:
+                type: string
+        '503':
+          description: Dependency unavailable or storage disabled
+          content:
+            text/plain:
+              schema:
+                type: string
+      parameters:
+      - $ref: '#/components/parameters/version_id'
+  /models/{owner}/{slug}/predict:
+    post:
+      operationId: predict
+      tags:
+      - Inference
+      summary: Submit a single input vector (64 KiB body limit)
+      responses:
+        '200':
+          description: Terminal result, check status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Terminal'
+        '202':
+          description: Poll using the job ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Accepted'
+        '400':
+          description: Invalid JSON, metadata, inputs or query
+          content:
+            text/plain:
+              schema:
+                type: string
+        '401':
+          description: Missing or invalid bearer key
+          content:
+            text/plain:
+              schema:
+                type: string
+        '404':
+          description: Missing, expired or inaccessible resource
+          content:
+            text/plain:
+              schema:
+                type: string
+        '429':
+          description: Limit exceeded
+          content:
+            text/plain:
+              schema:
+                type: string
+          headers:
+            Retry-After:
+              description: Wait this many seconds before retrying.
+              schema:
+                type: integer
+                minimum: 0
+        '503':
+          description: Dependency unavailable or storage disabled
+          content:
+            text/plain:
+              schema:
+                type: string
+      parameters:
+      - $ref: '#/components/parameters/owner'
+      - $ref: '#/components/parameters/slug'
+      - $ref: '#/components/parameters/sync'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Prediction'
+  /jobs/{job_id}:
+    get:
+      operationId: getJob
+      tags:
+      - Inference
+      summary: Read your job within five minutes of completion
+      responses:
+        '200':
+          description: Job state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '401':
+          description: Missing or invalid bearer key
+          content:
+            text/plain:
+              schema:
+                type: string
+        '404':
+          description: Missing, expired or inaccessible resource
+          content:
+            text/plain:
+              schema:
+                type: string
+        '503':
+          description: Dependency unavailable or storage disabled
+          content:
+            text/plain:
+              schema:
+                type: string
+      parameters:
+      - $ref: '#/components/parameters/job_id'
+  /models/{owner}/{slug}/analytics:
+    get:
+      operationId: getSummary
+      tags:
+      - Owner analytics
+      summary: Summary for all versions
+      responses:
+        '200':
+          description: Owner-only report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Summary'
+        '400':
+          description: Invalid JSON, metadata, inputs or query
+          content:
+            text/plain:
+              schema:
+                type: string
+        '401':
+          description: Missing or invalid bearer key
+          content:
+            text/plain:
+              schema:
+                type: string
+        '404':
+          description: Missing, expired or inaccessible resource
+          content:
+            text/plain:
+              schema:
+                type: string
+        '503':
+          description: Dependency unavailable or storage disabled
+          content:
+            text/plain:
+              schema:
+                type: string
+      parameters:
+      - $ref: '#/components/parameters/owner'
+      - $ref: '#/components/parameters/slug'
+      - $ref: '#/components/parameters/window'
+  /models/{owner}/{slug}/analytics/timeseries:
+    get:
+      operationId: getSeries
+      tags:
+      - Owner analytics
+      summary: Chronological buckets including empty intervals
+      responses:
+        '200':
+          description: Owner-only report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Series'
+        '400':
+          description: Invalid JSON, metadata, inputs or query
+          content:
+            text/plain:
+              schema:
+                type: string
+        '401':
+          description: Missing or invalid bearer key
+          content:
+            text/plain:
+              schema:
+                type: string
+        '404':
+          description: Missing, expired or inaccessible resource
+          content:
+            text/plain:
+              schema:
+                type: string
+        '503':
+          description: Dependency unavailable or storage disabled
+          content:
+            text/plain:
+              schema:
+                type: string
+      parameters:
+      - $ref: '#/components/parameters/owner'
+      - $ref: '#/components/parameters/slug'
+      - $ref: '#/components/parameters/window'
+  /models/{owner}/{slug}/analytics/versions:
+    get:
+      operationId: getVersions
+      tags:
+      - Owner analytics
+      summary: Metrics per version including archived versions
+      responses:
+        '200':
+          description: Owner-only report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Versions'
+        '400':
+          description: Invalid JSON, metadata, inputs or query
+          content:
+            text/plain:
+              schema:
+                type: string
+        '401':
+          description: Missing or invalid bearer key
+          content:
+            text/plain:
+              schema:
+                type: string
+        '404':
+          description: Missing, expired or inaccessible resource
+          content:
+            text/plain:
+              schema:
+                type: string
+        '503':
+          description: Dependency unavailable or storage disabled
+          content:
+            text/plain:
+              schema:
+                type: string
+      parameters:
+      - $ref: '#/components/parameters/owner'
+      - $ref: '#/components/parameters/slug'
+      - $ref: '#/components/parameters/window'
+components:
+  securitySchemes:
+    bearerKey:
+      type: http
+      scheme: bearer
+      bearerFormat: API key
+  parameters:
+    owner:
+      name: owner
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[a-z0-9][a-z0-9-]{0,62}$
+        example: demo
+    slug:
+      name: slug
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[a-z0-9][a-z0-9-]{0,62}$
+        example: local-double
+    version_id:
+      name: version_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    job_id:
+      name: job_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[a-f0-9]{32}$
+    after:
+      name: after
+      in: query
+      schema:
+        type: string
+        pattern: ^[a-z0-9][a-z0-9-]{0,62}/[a-z0-9][a-z0-9-]{0,62}$
+        example: alice/double
+      description: Last full slug on previous page, exclusive.
+    sync:
+      name: sync
+      in: query
+      schema:
+        type: boolean
+        default: false
+      description: Use true to wait up to 15 seconds. A pending job returns 202.
+    window:
+      name: window
+      in: query
+      schema:
+        type: string
+        enum:
+        - 1h
+        - 24h
+        - 7d
+        - 30d
+        default: 24h
+      description: Rolling window ending at the report timestamp.
+  schemas:
+    Model:
+      type: object
+      required:
+      - id
+      - version
+      - slug
+      - framework
+      - hardware_tier
+      - task_type
+      - is_public
+      properties:
+        id:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          minimum: 0
+        slug:
+          type: string
+          pattern: ^[a-z0-9][a-z0-9-]{0,62}/[a-z0-9][a-z0-9-]{0,62}$
+          example: alice/double
+        framework:
+          type: string
+          enum:
+          - onnx
+        hardware_tier:
+          type: string
+          enum:
+          - gpu.small
+          - gpu.t4
+        task_type:
+          type: string
+        is_public:
+          type: boolean
+    Registration:
+      type: object
+      required:
+      - slug
+      - framework
+      - hardware_tier
+      - filenames
+      properties:
+        slug:
+          type: string
+          pattern: ^[a-z0-9][a-z0-9-]{0,62}/[a-z0-9][a-z0-9-]{0,62}$
+          example: alice/double
+        framework:
+          type: string
+          enum:
+          - onnx
+        hardware_tier:
+          type: string
+          enum:
+          - gpu.small
+          - gpu.t4
+        task_type:
+          type: string
+        is_public:
+          type: boolean
+        filenames:
+          type: array
+          items:
+            type: string
+            pattern: ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$
+          minItems: 1
+          maxItems: 16
+          uniqueItems: true
+          contains:
+            type: string
+            enum:
+            - model.onnx
+        input_width:
+          type: integer
+          minimum: 0
+          maximum: 4096
+          default: 0
+        vram_mb_estimate:
+          type: integer
+          minimum: 0
+          maximum: 16384
+          default: 0
+      additionalProperties: false
+      example:
+        slug: alice/double
+        framework: onnx
+        hardware_tier: gpu.small
+        filenames:
+        - model.onnx
+        task_type: regression
+        input_width: 2
+        vram_mb_estimate: 32
+        is_public: false
+    Upload:
+      type: object
+      required:
+      - id
+      - version
+      - uploads
+      properties:
+        id:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          minimum: 0
+        uploads:
+          type: object
+          additionalProperties:
+            type: string
+            format: uri
+          description: Filename to signed PUT URL, valid for ten minutes. Send raw bytes without the API key.
+    Prediction:
+      type: object
+      required:
+      - inputs
+      properties:
+        inputs:
+          type: array
+          items:
+            type: number
+            format: float
+          minItems: 1
+          maxItems: 4096
+      additionalProperties: false
+      example:
+        inputs:
+        - 1
+        - 3
+    Accepted:
+      type: object
+      required:
+      - job_id
+      properties:
+        job_id:
+          type: string
+          pattern: ^[a-f0-9]{32}$
+    Terminal:
+      oneOf:
+      - type: object
+        required:
+        - status
+        - result
+        properties:
+          status:
+            type: string
+            enum:
+            - completed
+          result:
+            description: Model-specific numeric output.
+            oneOf:
+            - type: number
+            - type: array
+      - type: object
+        required:
+        - status
+        properties:
+          status:
+            type: string
+            enum:
+            - failed
+    Job:
+      oneOf:
+      - type: object
+        required:
+        - status
+        properties:
+          status:
+            type: string
+            enum:
+            - queued
+            - processing
+      - $ref: '#/components/schemas/Terminal'
+    Stats:
+      type: object
+      required:
+      - total
+      - successful
+      - failed
+      - requests_per_second
+      - success_percent
+      - avg_ms
+      - p50_ms
+      - p95_ms
+      - p99_ms
+      - last_completed_at
+      properties:
+        total:
+          type: integer
+          minimum: 0
+        successful:
+          type: integer
+          minimum: 0
+        failed:
+          type: integer
+          minimum: 0
+        requests_per_second:
+          type: number
+        success_percent:
+          type:
+          - number
+          - 'null'
+        avg_ms:
+          type:
+          - number
+          - 'null'
+        p50_ms:
+          type:
+          - number
+          - 'null'
+        p95_ms:
+          type:
+          - number
+          - 'null'
+        p99_ms:
+          type:
+          - number
+          - 'null'
+        last_completed_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+    Summary:
+      type: object
+      required:
+      - model
+      - window
+      - start
+      - end
+      - version_count
+      - summary
+      properties:
+        model:
+          type: string
+          pattern: ^[a-z0-9][a-z0-9-]{0,62}/[a-z0-9][a-z0-9-]{0,62}$
+          example: alice/double
+        window:
+          type: string
+          enum:
+          - 1h
+          - 24h
+          - 7d
+          - 30d
+        start:
+          type: string
+          format: date-time
+        end:
+          type: string
+          format: date-time
+        version_count:
+          type: integer
+          minimum: 0
+        summary:
+          $ref: '#/components/schemas/Stats'
+    Series:
+      type: object
+      required:
+      - model
+      - window
+      - start
+      - end
+      - bucket_seconds
+      - series
+      properties:
+        model:
+          type: string
+          pattern: ^[a-z0-9][a-z0-9-]{0,62}/[a-z0-9][a-z0-9-]{0,62}$
+          example: alice/double
+        window:
+          type: string
+          enum:
+          - 1h
+          - 24h
+          - 7d
+          - 30d
+        start:
+          type: string
+          format: date-time
+        end:
+          type: string
+          format: date-time
+        bucket_seconds:
+          type: integer
+          minimum: 0
+        series:
+          type: array
+          items:
+            allOf:
+            - $ref: '#/components/schemas/Stats'
+            - type: object
+              required:
+              - start
+              properties:
+                start:
+                  type: string
+                  format: date-time
+    Versions:
+      type: object
+      required:
+      - model
+      - window
+      - start
+      - end
+      - versions
+      properties:
+        model:
+          type: string
+          pattern: ^[a-z0-9][a-z0-9-]{0,62}/[a-z0-9][a-z0-9-]{0,62}$
+          example: alice/double
+        window:
+          type: string
+          enum:
+          - 1h
+          - 24h
+          - 7d
+          - 30d
+        start:
+          type: string
+          format: date-time
+        end:
+          type: string
+          format: date-time
+        versions:
+          type: array
+          items:
+            allOf:
+            - $ref: '#/components/schemas/Stats'
+            - type: object
+              required:
+              - version
+              properties:
+                version:
+                  type: integer
+                  minimum: 0

@@ -2,7 +2,7 @@
 
 Serve ONNX models from a local GPU and remote Kaggle workers through one Go API. Clients can wait for a prediction or poll for a result. Model owners can query usage, latency percentiles and failures by version.
 
-[Setup](#setup) · [API](#api-reference) · [Kaggle](#private-kaggle-deployment) · [Monitoring](#run-with-monitoring) · [Tests](#full-isolated-test-suite) · [Contributing](CONTRIBUTING.md)
+[Setup](#setup) · [API guide](docs/API.md) · [OpenAPI](docs/openapi.yaml) · [Kaggle](#private-kaggle-deployment) · [Monitoring](#run-with-monitoring) · [Tests](#full-isolated-test-suite) · [Contributing](CONTRIBUTING.md)
 
 ```mermaid
 flowchart LR
@@ -67,6 +67,8 @@ Only enable storage if you accept usage-based billing. Use bucket-scoped read/wr
 [Cloudflare R2 pricing](https://developers.cloudflare.com/r2/pricing/) includes 10 GB-month, one million Class A operations and ten million Class B operations per month for Standard storage. The switch cannot cap account-wide usage, remove stored objects or prevent charges from other clients. Avoid Infrequent Access for free-tier use.
 
 ### API reference
+
+Start with the [API guide](docs/API.md) for runnable curl and Python examples, or import the [OpenAPI specification](docs/openapi.yaml) into your API client.
 
 Use bearer authentication on all public routes.
 
