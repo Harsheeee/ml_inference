@@ -40,3 +40,25 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await client.get(path, headers=auth)).status, 200)
                 auth["X-Worker-ID"] = "second"
                 self.assertEqual((await client.get(path, headers=auth)).status, 403)
+
+    async def test_probe_limits_only_authenticated_pulls(self):
+        calls = []
+
+        async def pull(request):
+            calls.append(request.query["max_batch"])
+            return web.json_response([])
+
+        upstream = web.Application()
+        upstream.router.add_post("/internal/jobs/pull", pull)
+        async with TestServer(upstream) as backend:
+            app = gateway("once", "secret", str(backend.make_url("/")).rstrip("/"),
+                          pull_limit=lambda worker: int(worker == "first"))
+            async with TestClient(TestServer(app)) as client:
+                path = "/internal/jobs/pull?max_batch=8"
+                self.assertEqual((await client.post(path)).status, 401)
+                response = await client.post("/enroll", headers={"X-Enrollment-Code": "once"})
+                token = (await response.json())["token"]
+                for worker in ("first", "second"):
+                    auth = {"X-Worker-ID": worker, "X-Worker-Secret": token}
+                    self.assertEqual(await (await client.post(path, headers=auth)).json(), [])
+                self.assertEqual(calls, ["1"])

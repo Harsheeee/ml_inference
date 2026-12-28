@@ -9,9 +9,10 @@ from aiohttp import ClientSession, ClientTimeout, ClientError, web
 from dotenv import dotenv_values
 
 
-def gateway(ticket, worker_secret, upstream="http://127.0.0.1:8000"):
+def gateway(ticket, worker_secret, upstream="http://127.0.0.1:8000", *,
+            pull_limit=None, enrollment_seconds=900):
     app = web.Application(client_max_size=4*1024*1024)
-    expires = time.monotonic() + 900
+    expires = time.monotonic() + enrollment_seconds
     session = None
     permitted = set()
     client_key = web.AppKey("client", ClientSession)
@@ -49,7 +50,10 @@ def gateway(ticket, worker_secret, upstream="http://127.0.0.1:8000"):
                    "Content-Type": "application/json"}
         path = request.path
         if path == "/internal/jobs/pull":
-            path += "?queue=gpu.t4&max_batch=8"
+            limit = 8 if pull_limit is None else pull_limit(worker)
+            if limit == 0:
+                return web.json_response([])
+            path += f"?queue=gpu.t4&max_batch={limit}"
         try:
             async with request.app[client_key].request(
                     request.method, upstream + path, headers=headers,

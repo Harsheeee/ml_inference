@@ -266,6 +266,29 @@ The [20-second runs](benchmarks/stress.json) peaked at 64 clients. Increasing co
 
 For the shorter Locust smoke test, use `.venv/bin/locust -f benchmarks/locustfile.py --headless -u 8 -r 1000 -t 3s --only-summary`. It sends 24 predictions to demo/local-double with the normal key. A separate recovery test reclaimed eight interrupted HTTP leases, rejected stale completions and dead-lettered an exhausted job.
 
+### Distributed CUDA and worker recovery benchmark
+
+Use an exclusive development stack with both queues drained and workers stopped. Wait 30 seconds for old heartbeats to expire. Keep R2 disabled. Install the benchmark and Kaggle requirements, configure the tunnel as described above and run from the repository root.
+
+```bash
+.venv/bin/python -m benchmarks.fleet_probe
+```
+
+This consumes Kaggle GPU quota. The benchmark permits 30 minutes for one-time enrollment while Kaggle allocates GPUs. The regular worker keeps the 15-minute window. It pushes a separate private notebook named `ml-inference-t4-benchmark`, starts temporary local CUDA workers, and uses the short-lived benchmark key. Only the temporary notebook contains fault injection. The relay can pause one GPU and limit each pull to one or eight jobs. Each batching mode includes a short eight-user Locust check. The timed runs use closed-loop HTTP clients and validate every doubled vector. Requests that return 202 are polled to completion. Latency includes queueing, transport and polling. Percentiles use nearest rank, and throughput includes draining outstanding requests.
+
+The 45-second recovery run interrupts one worker after five seconds of traffic. The supervisor checks for SIGKILL and confirms the interruption with a one-time value from that batch. The test checks that the surviving GPU takes the same job IDs on retry and that the clients receive the correct results. The separate `benchmarks/chaos.py` test exercises retry exhaustion and the dead-letter queue.
+
+#### Local comparison and recovery results
+
+Run `.venv/bin/python -m benchmarks.distributed` under the same idle conditions for a local-only comparison. The [RTX 2050 results](benchmarks/local_double.json) use 16 clients on `demo/local-double`, a five-second warmup per setting and 20 seconds of measured traffic. All 24,267 measured outputs passed validation.
+
+| Maximum batch | Completed | Requests/s | p50 ms | p95 ms | p99 ms |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 6,833 | 340.82 | 42.90 | 80.00 | 98.79 |
+| 8 | 17,434 | 871.19 | 17.08 | 29.39 | 42.69 |
+
+An isolated rehearsal with two CPU worker processes over loopback completed 16,247 requests, including all eight interrupted jobs recovered in 32.43 seconds. The separate lease test rejected stale completions and sent one deliberately exhausted job to the dead-letter queue. Live T4 performance and recovery remain unverified. A successful live run writes `benchmarks/distributed.json`. Check for the final `killed` and `recovered` fields before treating a report as complete.
+
 ### Live Cloudflare R2 benchmark
 
 These optional tests contact R2 directly even while the ordinary API has R2_ENABLED=false. Keep that setting disabled. Stop the local consumer, leave the API running and use an idle development queue. Prepare the digits fixture first. Start the normal worker again after the tests.

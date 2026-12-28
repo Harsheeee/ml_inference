@@ -1,0 +1,36 @@
+[
+  {
+    "clients": {
+      "local": 16
+    },
+    "batch": 1,
+    "remote_gpus": 0,
+    "completed": 6833,
+    "elapsed_s": 20.049,
+    "rps": 340.82,
+    "p50_ms": 42.9,
+    "p95_ms": 80.0,
+    "p99_ms": 98.79,
+    "p100_ms": 111.36,
+    "polled": 0,
+    "remote_batches": {},
+    "remote_deliveries": {}
+  },
+  {
+    "clients": {
+      "local": 16
+    },
+    "batch": 8,
+    "remote_gpus": 0,
+    "completed": 17434,
+    "elapsed_s": 20.012,
+    "rps": 871.19,
+    "p50_ms": 17.08,
+    "p95_ms": 29.39,
+    "p99_ms": 42.69,
+    "p100_ms": 61.73,
+    "polled": 0,
+    "remote_batches": {},
+    "remote_deliveries": {}
+  }
+]

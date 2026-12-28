@@ -82,7 +82,7 @@ def run():
         check(*cov, "run", "--source=.", "--omit=.venv/*,tests/*,*/test_*,benchmarks/*",
               "-m", "unittest", "discover", "-v")
         check(*cov, "report", "-m")
-        check(sys.executable, "-m", "unittest", "-v", "benchmarks.test_r2_stress")
+        check(sys.executable, "-m", "unittest", "-v", "benchmarks.test_r2_stress", "benchmarks.test_distributed")
 
 
 if __name__ == "__main__":
