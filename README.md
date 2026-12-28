@@ -2,7 +2,7 @@
 
 Serve ONNX models from a local GPU and remote Kaggle workers through one Go API. Clients can wait for a prediction or poll for a result. Model owners can query usage, latency percentiles and failures by version.
 
-[Setup](#setup) · [API guide](docs/API.md) · [OpenAPI](docs/openapi.yaml) · [Kaggle](#private-kaggle-deployment) · [Monitoring](#run-with-monitoring) · [Tests](#full-isolated-test-suite) · [Contributing](CONTRIBUTING.md)
+[Setup](#setup) · [API guide](docs/API.md) · [OpenAPI](docs/openapi.yaml) · [Kaggle](#private-kaggle-deployment) · [Monitoring](#run-with-monitoring) · [Tests](#full-isolated-test-suite)
 
 ```mermaid
 flowchart LR
