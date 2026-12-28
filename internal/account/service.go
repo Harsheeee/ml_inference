@@ -26,7 +26,7 @@ type Service struct {
 	db      *pgxpool.Pool
 	cache   *redis.Client
 	key     []byte
-	deliver func(email, purpose, token string) error
+	deliver func(email, purpose, code string) error
 	slots   chan struct{}
 }
 
@@ -56,7 +56,7 @@ func respond(w http.ResponseWriter, code int, value any) {
 }
 func unavailable(w http.ResponseWriter) { http.Error(w, "account service unavailable", 503) }
 func denied(w http.ResponseWriter)      { http.Error(w, "unauthorized", 401) }
-func invalid(w http.ResponseWriter)     { http.Error(w, "invalid request or expired token", 400) }
+func invalid(w http.ResponseWriter)     { http.Error(w, "invalid request or expired code", 400) }
 func read(w http.ResponseWriter, r *http.Request, v any) bool {
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 	d.DisallowUnknownFields()

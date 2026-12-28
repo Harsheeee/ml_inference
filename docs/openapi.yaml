@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Distributed ML Inference API
-  version: 1.1.0
+  version: 2.0.0
   description: Public accounts, models, predictions and owner analytics. Use an access JWT for account management.
     Both JWTs and API keys work for models and jobs.
 servers:
@@ -26,7 +26,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/EmailAccepted'
         '400':
-          description: Invalid request or email token
+          description: Invalid request or email code
           content:
             text/plain:
               schema:
@@ -59,13 +59,13 @@ paths:
       operationId: verifyEmail
       tags:
       - Authentication
-      summary: Confirm emailed token and original password
+      summary: Confirm emailed OTP and original password
       security: []
       responses:
         '204':
-          description: Confirm emailed token and original password
+          description: Confirm emailed OTP and original password
         '400':
-          description: Invalid request or email token
+          description: Invalid request or email code
           content:
             text/plain:
               schema:
@@ -108,7 +108,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/TokenPair'
         '400':
-          description: Invalid request or email token
+          description: Invalid request or email code
           content:
             text/plain:
               schema:
@@ -157,7 +157,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/TokenPair'
         '400':
-          description: Invalid request or email token
+          description: Invalid request or email code
           content:
             text/plain:
               schema:
@@ -229,7 +229,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/EmailAccepted'
         '400':
-          description: Invalid request or email token
+          description: Invalid request or email code
           content:
             text/plain:
               schema:
@@ -268,7 +268,7 @@ paths:
         '204':
           description: Set a new password and end all sessions
         '400':
-          description: Invalid request or email token
+          description: Invalid request or email code
           content:
             text/plain:
               schema:
@@ -338,7 +338,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Profile'
         '400':
-          description: Invalid request or email token
+          description: Invalid request or email code
           content:
             text/plain:
               schema:
@@ -403,7 +403,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/CreatedKey'
         '400':
-          description: Invalid request or email token
+          description: Invalid request or email code
           content:
             text/plain:
               schema:
@@ -1270,9 +1270,14 @@ components:
     Confirmation:
       type: object
       properties:
-        token:
+        email:
           type: string
-          minLength: 1
+          format: email
+          maxLength: 254
+        otp:
+          type: string
+          pattern: '^[0-9]{8}$'
+          description: Single-use emailed code. Expires after 10 minutes or five incorrect attempts.
           writeOnly: true
         password:
           type: string
@@ -1282,7 +1287,8 @@ components:
           format: password
           description: At least 12 characters and at most 256 UTF-8 bytes.
       required:
-      - token
+      - email
+      - otp
       - password
       additionalProperties: false
     Refresh:

@@ -59,7 +59,7 @@ func sender(endpoint string, implicit bool, cfg *tls.Config, user, password, fro
 		if err != nil {
 			return err
 		}
-		if _, err = fmt.Fprintf(body, "From: %s\r\nTo: %s\r\nSubject: ML Inference %s\r\nDate: %s\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nUse this %s token within 15 minutes.\r\n\r\n%s\r\n\r\nIf you did not request this, ignore this email. Never share the token.\r\n", from, to, purpose, time.Now().Format(time.RFC1123Z), purpose, code); err != nil {
+		if _, err = fmt.Fprintf(body, "From: %s\r\nTo: %s\r\nSubject: ML Inference %s\r\nDate: %s\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nUse this one-time %s code within 10 minutes.\r\n\r\n%s\r\n\r\nIf you did not request this, ignore this email. Never share this code.\r\n", from, to, purpose, time.Now().Format(time.RFC1123Z), purpose, code); err != nil {
 			return err
 		}
 		return body.Close()

@@ -2,9 +2,15 @@ package account
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"log"
+	"math/big"
 	"net/http"
+	"regexp"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -41,24 +47,43 @@ func (s *Service) forgot(w http.ResponseWriter, r *http.Request) {
 	s.issue(w, r, email, "")
 }
 
-// Send only to eligible addresses. Do not disclose membership in the HTTP response.
+const verifyPurpose = "email verification"
+const resetPurpose = "password reset"
+
+var otpFormat = regexp.MustCompile(`^[0-9]{8}$`)
+
+// Bind short numeric codes to their destination and purpose. A database
+// snapshot alone must not allow an offline search of the code space.
+func (s *Service) otpHash(email, purpose, code string) []byte {
+	mac := hmac.New(sha256.New, s.key)
+	fmt.Fprintf(mac, "email-otp-v1\x00%s\x00%s\x00%s", email, purpose, code)
+	return mac.Sum(nil)
+}
+
 func (s *Service) issue(w http.ResponseWriter, r *http.Request, email, hash string) {
 	ctx := r.Context()
-	purpose, code := "email verification", token("verify_")
-	query := `INSERT INTO email_challenges(token_hash,email,password_hash)
- SELECT $1,$2,$3 WHERE NOT EXISTS(SELECT 1 FROM users WHERE lower(email)=$2)`
-	args := []any{digest(code), email, hash}
-	if hash == "" {
-		purpose, code = "password reset", token("reset_")
-		query = `INSERT INTO email_challenges(token_hash,email,reset_user)
- SELECT $1,email,id FROM users WHERE email=$2 AND verified_at IS NOT NULL`
-		args = []any{digest(code), email}
+	number, err := rand.Int(rand.Reader, big.NewInt(100000000))
+	if err != nil {
+		unavailable(w)
+		return
 	}
+	code := fmt.Sprintf("%08d", number.Int64())
+	purpose := verifyPurpose
+	if hash == "" {
+		purpose = resetPurpose
+	}
+	fingerprint := s.otpHash(email, purpose, code)
 	if _, err := s.db.Exec(ctx, "DELETE FROM email_challenges WHERE expires_at<=now()"); err != nil {
 		unavailable(w)
 		return
 	}
-	tag, err := s.db.Exec(ctx, query, args...)
+	tag, err := s.db.Exec(ctx, `INSERT INTO email_challenges(token_hash,email,password_hash,reset_user,expires_at,attempts_left)
+ SELECT $1,$2,NULLIF($3,''),u.id,now()+interval '10 minutes',5
+ FROM (SELECT 1) AS seed LEFT JOIN users u ON lower(u.email)=$2
+ WHERE ($3<>'' AND u.id IS NULL) OR ($3='' AND u.verified_at IS NOT NULL)
+ ON CONFLICT (email,(reset_user IS NULL)) WHERE attempts_left IS NOT NULL
+ DO UPDATE SET token_hash=excluded.token_hash,password_hash=excluded.password_hash,
+ reset_user=excluded.reset_user,expires_at=excluded.expires_at,attempts_left=5`, fingerprint, email, hash)
 	if err != nil {
 		unavailable(w)
 		return
@@ -69,7 +94,7 @@ func (s *Service) issue(w http.ResponseWriter, r *http.Request, email, hash stri
 				log.Print("Account email delivery failed. Check SMTP configuration.")
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
-				s.db.Exec(ctx, "DELETE FROM email_challenges WHERE token_hash=$1", digest(code))
+				s.db.Exec(ctx, "DELETE FROM email_challenges WHERE token_hash=$1", fingerprint)
 			}
 		}()
 	}
@@ -77,70 +102,65 @@ func (s *Service) issue(w http.ResponseWriter, r *http.Request, email, hash stri
 }
 
 type confirmation struct {
-	Token    string `json:"token"`
+	Email    string `json:"email"`
+	OTP      string `json:"otp"`
 	Password string `json:"password"`
 }
 
-func (s *Service) verify(w http.ResponseWriter, r *http.Request) {
+func (s *Service) verify(w http.ResponseWriter, r *http.Request) { s.confirm(w, r, verifyPurpose) }
+func (s *Service) reset(w http.ResponseWriter, r *http.Request)  { s.confirm(w, r, resetPurpose) }
+
+func (s *Service) confirm(w http.ResponseWriter, r *http.Request, purpose string) {
 	var c confirmation
-	if !read(w, r, &c) || c.Token == "" || !validPassword(c.Password) {
+	if !read(w, r, &c) || address(c.Email) == "" || !otpFormat.MatchString(c.OTP) || !validPassword(c.Password) {
 		invalid(w)
 		return
 	}
+	email := address(c.Email)
 	ctx := r.Context()
+	accepted := false
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		var hash, email string
-		err := tx.QueryRow(ctx, `DELETE FROM email_challenges WHERE token_hash=$1 AND expires_at>now()
- AND reset_user IS NULL RETURNING email,password_hash`, digest(c.Token)).Scan(&email, &hash)
+		// Hold the challenge row until both the attempt and its outcome commit.
+		var stored []byte
+		var hash, user string
+		err := tx.QueryRow(ctx, `SELECT token_hash,coalesce(password_hash,''),coalesce(reset_user::text,'')
+ FROM email_challenges WHERE email=$1 AND (reset_user IS NULL)=$2
+ AND attempts_left>0 AND expires_at>clock_timestamp() FOR UPDATE`, email, purpose == verifyPurpose).Scan(&stored, &hash, &user)
 		if err != nil {
 			return err
 		}
-		if !matches(c.Password, hash) {
-			return errInvalid
+		if !hmac.Equal(stored, s.otpHash(email, purpose, c.OTP)) || (purpose == verifyPurpose && !matches(c.Password, hash)) {
+			// Commit the decrement even though the HTTP response is an error.
+			_, err = tx.Exec(ctx, "UPDATE email_challenges SET attempts_left=attempts_left-1 WHERE token_hash=$1", stored)
+			return err
 		}
-		tag, err := tx.Exec(ctx, `INSERT INTO users(email,password_hash,verified_at,account_rpm)
+		if purpose == verifyPurpose {
+			tag, err := tx.Exec(ctx, `INSERT INTO users(email,password_hash,verified_at,account_rpm)
  VALUES($1,$2,now(),60) ON CONFLICT DO NOTHING`, email, hash)
-		if err == nil && tag.RowsAffected() != 1 {
-			return errInvalid
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != 1 {
+				return errInvalid
+			}
+		} else {
+			if _, err = tx.Exec(ctx, "UPDATE users SET password_hash=$1 WHERE id=$2", hashPassword(c.Password, nil), user); err != nil {
+				return err
+			}
+			if _, err = tx.Exec(ctx, "DELETE FROM account_sessions WHERE user_id=$1", user); err != nil {
+				return err
+			}
 		}
+		_, err = tx.Exec(ctx, "DELETE FROM email_challenges WHERE token_hash=$1", stored)
+		accepted = true
 		return err
 	})
+	if err == nil && !accepted {
+		err = errInvalid
+	}
 	finish(w, err)
 }
 
-func (s *Service) reset(w http.ResponseWriter, r *http.Request) {
-	var c confirmation
-	if !read(w, r, &c) || c.Token == "" || !validPassword(c.Password) {
-		invalid(w)
-		return
-	}
-	ctx := r.Context()
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		var user string
-		// Serialize password changes and session creation on the account row.
-		err := tx.QueryRow(ctx, `SELECT u.id::text FROM users u JOIN email_challenges c ON c.reset_user=u.id
- WHERE c.token_hash=$1 AND c.expires_at>now() FOR UPDATE OF u`, digest(c.Token)).Scan(&user)
-		if err != nil {
-			return err
-		}
-		tag, err := tx.Exec(ctx, "DELETE FROM email_challenges WHERE reset_user=$1 AND token_hash=$2 AND expires_at>now()", user, digest(c.Token))
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() == 0 {
-			return errInvalid
-		}
-		if _, err = tx.Exec(ctx, "DELETE FROM email_challenges WHERE reset_user=$1", user); err != nil {
-			return err
-		}
-		if _, err = tx.Exec(ctx, "UPDATE users SET password_hash=$1 WHERE id=$2", hashPassword(c.Password, nil), user); err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, "DELETE FROM account_sessions WHERE user_id=$1", user)
-		return err
-	})
-	finish(w, err)
-}
 func finish(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, pgx.ErrNoRows), errors.Is(err, errInvalid):

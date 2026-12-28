@@ -142,11 +142,14 @@ func TestAccountLifecycle(t *testing.T) {
 	post(400, "register", `{"email":"a@b.com","password":"valid passphrase","admin":true}`)
 	accepted := post(202, "register", creds)
 	code := receive()
-	if strings.Contains(accepted, code) {
-		t.Fatal("token in response")
+	if !otpFormat.MatchString(code) || strings.Contains(accepted, code) {
+		t.Fatal("invalid OTP or OTP in response")
 	}
 	post(401, "login", creds)
-	confirm := fmt.Sprintf(`{"token":"%s","password":"test passphrase 1"}`, code)
+	confirm := fmt.Sprintf(`{"email":"alice@example.org","otp":"%s","password":"test passphrase 1"}`, code)
+	post(400, "verify-email", `{"token":"legacy","password":"test passphrase 1"}`)
+	post(400, "verify-email", strings.Replace(confirm, "alice@", "another@", 1))
+	post(400, "verify-email", strings.Replace(confirm, code, "123", 1))
 	post(400, "reset-password", confirm)
 	post(400, "verify-email", strings.Replace(confirm, "passphrase", "incorrect", 1))
 	post(204, "verify-email", confirm)
@@ -178,7 +181,7 @@ func TestAccountLifecycle(t *testing.T) {
 	}
 	other := strings.Replace(creds, "Alice", "bob", 1)
 	post(202, "register", other)
-	post(204, "verify-email", strings.Replace(confirm, code, receive(), 1))
+	post(204, "verify-email", strings.Replace(strings.Replace(confirm, code, receive(), 1), "alice@", "bob@", 1))
 	bob := field(post(200, "login", other), "access_token")
 	call(404, "DELETE", "api-keys/"+id, bob, "")
 	if call(200, "GET", "api-keys", bob, "") != "[]\n" {
@@ -195,7 +198,11 @@ func TestAccountLifecycle(t *testing.T) {
 	post(401, "refresh", fmt.Sprintf(`{"refresh_token":"%s"}`, field(rotated, "refresh_token")))
 	pair = post(200, "login", creds)
 	post(202, "forgot-password", `{"email":"alice@example.org"}`)
-	reset := fmt.Sprintf(`{"token":"%s","password":"replacement passphrase"}`, receive())
+	reset := fmt.Sprintf(`{"email":"alice@example.org","otp":"%s","password":"replacement passphrase"}`, receive())
+	post(202, "forgot-password", `{"email":"alice@example.org"}`)
+	fresh := receive()
+	post(400, "reset-password", reset)
+	reset = fmt.Sprintf(`{"email":"alice@example.org","otp":"%s","password":"replacement passphrase"}`, fresh)
 	post(204, "reset-password", reset)
 	post(400, "reset-password", reset)
 	call(401, "GET", "users/me", field(pair, "access_token"), "")
@@ -208,11 +215,22 @@ func TestAccountLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	call(401, "GET", "users/me", bob, "")
+	post(202, "register", strings.Replace(creds, "Alice", "locked", 1))
+	locked := receive()
+	wrong := "00000000"
+	if locked == wrong {
+		wrong = "00000001"
+	}
+	attempt := strings.Replace(confirm, "alice@", "locked@", 1)
+	for range 5 {
+		post(400, "verify-email", strings.Replace(attempt, code, wrong, 1))
+	}
+	post(400, "verify-email", strings.Replace(attempt, code, locked, 1))
 	post(202, "register", strings.Replace(creds, "Alice", "expire", 1))
 	expired := receive()
-	if _, err := db.DB.Exec(ctx, "UPDATE email_challenges SET expires_at=now()-interval '1 minute' WHERE token_hash=$1", digest(expired)); err != nil {
+	if _, err := db.DB.Exec(ctx, "UPDATE email_challenges SET expires_at=now()-interval '1 minute' WHERE token_hash=$1", s.otpHash("expire@example.org", verifyPurpose, expired)); err != nil {
 		t.Fatal(err)
 	}
-	post(400, "verify-email", strings.Replace(confirm, code, expired, 1))
+	post(400, "verify-email", strings.Replace(strings.Replace(confirm, code, expired, 1), "alice@", "expire@", 1))
 	call(200, "GET", "models", os.Getenv("API_KEY"), "")
 }

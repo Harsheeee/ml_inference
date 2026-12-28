@@ -12,7 +12,7 @@ Use the operator's HTTPS base URL ending in `/v1`. For local development, use `h
 
 ### Register and verify your email
 
-Use Bash, curl and jq. The commands read passwords and tokens interactively. Run them in the same terminal. Choose a password of at least 12 characters and at most 256 UTF-8 bytes.
+Use Bash, curl and jq. The commands read passwords and codes interactively. Run them in the same terminal. Choose a password of at least 12 characters and at most 256 UTF-8 bytes.
 
 ```bash
 BASE_URL=http://127.0.0.1:8000/v1
@@ -27,11 +27,11 @@ credentials() {
 credentials | post_auth register
 ```
 
-HTTP 202 means the request was accepted. Eligible addresses receive a single-use verification token valid for 15 minutes. Enter the token and confirm the original password. If it expires, repeat registration. A 503 may mean the operator has not configured email delivery.
+HTTP 202 means the request was accepted. Eligible addresses receive an eight-digit one-time code valid for 10 minutes. Send it as a string to preserve leading zeros, together with the same email and original password. If it expires, repeat registration. A 503 may mean the operator has not configured email delivery.
 
 ```bash
-read -rsp 'Verification token: ' code; echo
-printf '%s' "$password" | jq -Rs --arg token "$code" '{token:$token,password:.}' | post_auth verify-email
+read -rsp 'Verification code: ' code; echo
+printf '%s' "$password" | jq -Rs --arg email "$email" --arg otp "$code" '{email:$email,otp:$otp,password:.}' | post_auth verify-email
 unset code
 ```
 
@@ -76,7 +76,7 @@ To revoke an application key, use `account -X DELETE "$BASE_URL/api-keys/$key_id
 
 ### Recover a password
 
-Send `{"email":"alice@example.org"}` to `POST /auth/forgot-password`. The server returns 202 regardless of account existence. Verified accounts receive a single-use reset token. Within 15 minutes, send `{"token":"<emailed token>","password":"<new password>"}` to `POST /auth/reset-password`. HTTP 204 ends all login sessions and invalidates outstanding reset tokens. Sign in again and review the account's API keys.
+Send `{"email":"alice@example.org"}` to `POST /auth/forgot-password`. The server returns 202 regardless of account existence. Verified accounts receive an eight-digit reset code. Within 10 minutes, send `{"email":"alice@example.org","otp":"01234567","password":"<new password>"}` to `POST /auth/reset-password`. HTTP 204 ends all login sessions and invalidates outstanding reset codes. Sign in again and review the account's API keys.
 
 ### Account endpoints
 
@@ -85,11 +85,11 @@ Send JSON bodies up to 8 KiB. The first six routes need no Authorization header.
 | Method and path under `/v1` | Body fields | Success |
 | --- | --- | --- |
 | POST `/auth/register` | email, password | 202 · Request accepted |
-| POST `/auth/verify-email` | token, password | 204 · Account verified |
+| POST `/auth/verify-email` | email, otp, password | 204 · Account verified |
 | POST `/auth/login` | email, password | 200 · Token pair |
 | POST `/auth/refresh` | refresh_token | 200 · Replacement pair |
 | POST `/auth/forgot-password` | email | 202 · Request accepted |
-| POST `/auth/reset-password` | token, password | 204 · Password changed |
+| POST `/auth/reset-password` | email, otp, password | 204 · Password changed |
 | POST `/auth/logout` | None | 204 · Session ended |
 | GET `/users/me` | None | 200 · Profile |
 | PATCH `/users/me` | display_name | 200 · Updated profile |
@@ -97,7 +97,7 @@ Send JSON bodies up to 8 KiB. The first six routes need no Authorization header.
 | GET `/api-keys` | None | 200 · Metadata array |
 | DELETE `/api-keys/{id}` | None | 204 · Revoked |
 
-Invalid or expired email tokens return 400. Invalid credentials and expired session tokens return 401. Login allows five attempts per email per minute. Follow `Retry-After` on 429.
+Invalid or expired codes return 400. Five incorrect attempts invalidate a code. Requesting a new code replaces the previous one for that email and purpose. The API never returns the code in its response. Invalid credentials and expired session tokens return 401. Login allows five attempts per email per minute. Follow `Retry-After` on 429.
 
 ## First prediction
 

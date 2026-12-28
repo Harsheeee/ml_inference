@@ -21,6 +21,7 @@ def main():
         if not conn.execute("SELECT count(*) FROM pg_tables WHERE schemaname='public'").fetchone()[0]:
             conn.execute(Path("db/001_init.sql").read_text())
         conn.execute(Path("db/004_accounts.sql").read_text())
+        conn.execute(Path("db/005_email_otp.sql").read_text())
         with conn.transaction():
             user = conn.execute("""
                 INSERT INTO users(email,password_hash) VALUES (%s,'!')

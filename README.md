@@ -60,7 +60,7 @@ In another terminal, start the local worker with `.venv/bin/python -m worker.loc
 
 Follow the [account guide](docs/API.md#accounts-and-sign-in) to register, verify an email address, sign in and issue application keys. Existing provisioned keys keep working. Their accounts stay key-only. Keep this service restricted to trusted users because workers execute uploaded models on the host.
 
-New installations get a random `JWT_SECRET` from `init_env.py` and the account schema from `provision.py`. For existing installations, apply [004_accounts.sql](db/004_accounts.sql) before updating the API. Generate a unique random secret once if missing.
+New installations get a random `JWT_SECRET` from `init_env.py` and the account schema from `provision.py`. For existing installations, apply [004_accounts.sql](db/004_accounts.sql) and [005_email_otp.sql](db/005_email_otp.sql) in order before updating the API. Generate a unique random secret once if missing.
 
 ```bash
 .venv/bin/python - <<'PYTHON'
@@ -72,6 +72,7 @@ import psycopg
 env = dotenv_values(".env")
 with psycopg.connect(env["DATABASE_URL"], autocommit=True) as db:
     db.execute(Path("db/004_accounts.sql").read_text())
+    db.execute(Path("db/005_email_otp.sql").read_text())
 if not env.get("JWT_SECRET"):
     with open(".env", "a") as out:
         out.write("\nJWT_SECRET=" + secrets.token_hex(32) + "\n")
@@ -80,7 +81,7 @@ PYTHON
 
 Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD` and `SMTP_FROM` in the private `.env`. Use a verified sender and an SMTP account supporting AUTH PLAIN over STARTTLS (587) or implicit TLS (465). Restart the API after changes. For the monitored stack run `docker compose -f docker-compose.yml -f compose.monitor.yml up -d --build api`. Without mail configuration, signup and forgot-password return 503. Delivery runs asynchronously. Check API logs for failed deliveries and repeat the request if needed.
 
-The API uses Argon2id password hashes, signed access JWTs and database-backed sessions. Refresh and email tokens and API keys are stored as digests. Authentication limits use Redis and the direct peer IP, so clients behind a shared proxy may share an IP allowance. Use HTTPS for client traffic and avoid logging credentials or request bodies.
+The API uses Argon2id password hashes, signed access JWTs and database-backed sessions. Refresh tokens and API keys are stored as digests. Email verification and password reset use eight-digit codes stored as keyed digests. Codes expire after 10 minutes or five failed attempts. Authentication limits use Redis and the direct peer IP, so clients behind a shared proxy may share an IP allowance. Use HTTPS for client traffic and avoid logging credentials or request bodies.
 
 ## Model uploads and predictions
 

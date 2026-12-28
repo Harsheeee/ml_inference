@@ -80,11 +80,11 @@ func TestSMTP(t *testing.T) {
 				}
 			}()
 			send := sender(listener.Addr().String(), implicit, cfg, "tester", "dummy", "from@example.org")
-			if err := send("alice@example.org", "email verification", "test-token"); err != nil {
+			if err := send("alice@example.org", "email verification", "01234567"); err != nil {
 				t.Fatal(err)
 			}
 			msg := <-message
-			if !strings.Contains(msg, "To: alice@example.org") || !strings.Contains(msg, "test-token") {
+			if !strings.Contains(msg, "To: alice@example.org") || !strings.Contains(msg, "01234567") || !strings.Contains(msg, "10 minutes") {
 				t.Fatal("unexpected email")
 			}
 		})
