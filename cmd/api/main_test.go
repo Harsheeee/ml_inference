@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -264,5 +265,55 @@ func TestIsolatedPlatform(t *testing.T) {
 				t.Errorf("missing metric %s", sample)
 			}
 		}
+	})
+
+	t.Run("RemoteCPU", func(t *testing.T) {
+		const path = "/v1/models/demo/cpu-double/predict"
+		const cpuPull = "/internal/jobs/pull?queue=cpu.remote&max_batch=8"
+		call(t, "worker", "POST", cpuPull, "", 400)
+		t.Setenv("REQUIRE_ONLINE_WORKER", "true")
+		// A GPU heartbeat must not make cpu.remote available.
+		call(t, owner, "POST", path, body, 429)
+		t.Setenv("REQUIRE_ONLINE_WORKER", "false")
+		server := httptest.NewServer(public)
+		defer server.Close()
+		cmd := exec.Command(os.Getenv("TEST_PYTHON"), "-c",
+			"import runpy;runpy.run_path('tests/cpu_relay.py',run_name='__main__')", server.URL)
+		cmd.Dir = "../.."
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("CPU inference: %v %s", err, out)
+		}
+		w := httptest.NewRecorder()
+		metrics.ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+		for _, sample := range []string{`inference_workers{tier="cpu.remote"} 1`, `inference_queue_ready{queue="cpu.remote"} 0`, "inference_leases 0"} {
+			if !strings.Contains(w.Body.String(), sample) {
+				t.Errorf("missing metric %s", sample)
+			}
+		}
+		// Verify a registered CPU model uses the same registry and queue contract.
+		t.Setenv("R2_MONTHLY_A", "4")
+		t.Setenv("R2_MONTHLY_B", "4")
+		registration := strings.NewReplacer("gpu.t4", "cpu.remote", "alice/math", "alice/cpu").Replace(create)
+		var cpu struct{ ID string }
+		if err := json.Unmarshal([]byte(call(t, owner, "POST", "/v1/models", registration, 201)), &cpu); err != nil {
+			t.Fatal(err)
+		}
+		call(t, owner, "POST", "/v1/models/"+cpu.ID+"/finalize", "", 200)
+		t.Setenv("REQUIRE_ONLINE_WORKER", "true")
+		call(t, owner, "POST", "/v1/models/alice/cpu/predict", body, 202)
+		if strings.TrimSpace(call(t, "worker", "POST", pull, "", 200)) != "[]" {
+			t.Fatal("T4 received CPU job")
+		}
+		req := httptest.NewRequest("POST", cpuPull, nil)
+		req.Header.Set("X-Worker-Tier", "cpu.remote")
+		req.Header.Set("X-Worker-ID", "cpu")
+		req.Header.Set("X-Worker-Secret", os.Getenv("WORKER_SECRET"))
+		w = httptest.NewRecorder()
+		public.ServeHTTP(w, req)
+		var jobs []api.Job
+		if json.Unmarshal(w.Body.Bytes(), &jobs) != nil || len(jobs) != 1 || jobs[0].Tier != "cpu.remote" || jobs[0].Version != cpu.ID {
+			t.Fatal("wrong CPU delivery")
+		}
+		call(t, "cpu", "POST", complete, output(jobs[0], false), 204)
 	})
 }

@@ -107,7 +107,7 @@ func (b *Broker) setup() error {
 	if _, err := ch.QueueDeclare("inference.dlq", true, false, false, false, nil); err != nil {
 		return err
 	}
-	for _, tier := range []string{"gpu.small", "gpu.t4"} {
+	for _, tier := range []string{"gpu.small", "gpu.t4", "cpu.remote"} {
 		_, err := ch.QueueDeclare(tier, true, false, false, false, amqp.Table{"x-dead-letter-exchange": "", "x-dead-letter-routing-key": "inference.dlq", "x-max-priority": int32(3)})
 		if err != nil {
 			return err
@@ -130,8 +130,15 @@ for _,key in ipairs(KEYS) do
 end
 return 1`)
 
-func (b *Broker) RemoteWorkers(ctx context.Context) ([]string, error) {
-	return b.Cache.ZRangeByScore(ctx, "remote_workers", &redis.ZRangeBy{Min: strconv.FormatInt(time.Now().UnixMilli()+1, 10), Max: "+inf"}).Result()
+func WorkerSet(tier string) string {
+	if tier == "gpu.t4" {
+		return "remote_workers"
+	}
+	return "remote_workers:" + tier
+}
+
+func (b *Broker) RemoteWorkers(ctx context.Context, tier string) ([]string, error) {
+	return b.Cache.ZRangeByScore(ctx, WorkerSet(tier), &redis.ZRangeBy{Min: strconv.FormatInt(time.Now().UnixMilli()+1, 10), Max: "+inf"}).Result()
 }
 
 func (b *Broker) Submit(ctx context.Context, j api.Job) error {
@@ -197,8 +204,8 @@ func (b *Broker) enqueue(ctx context.Context, j api.Job, retry, dead bool) (*amq
 			if j.Tier == "gpu.small" && q.Consumers == 0 {
 				return nil, api.ErrBusy
 			}
-			if j.Tier == "gpu.t4" {
-				workers, err := b.RemoteWorkers(ctx)
+			if j.Tier != "gpu.small" {
+				workers, err := b.RemoteWorkers(ctx, j.Tier)
 				if err != nil {
 					return nil, err
 				}

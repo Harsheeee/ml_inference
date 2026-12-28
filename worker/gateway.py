@@ -10,7 +10,9 @@ from dotenv import dotenv_values
 
 
 def gateway(ticket, worker_secret, upstream="http://127.0.0.1:8000", *,
-            pull_limit=None, enrollment_seconds=900):
+            pull_limit=None, enrollment_seconds=900, tier="gpu.t4"):
+    if tier not in ("gpu.t4", "cpu.remote"):
+        raise ValueError("Invalid worker tier")
     app = web.Application(client_max_size=4*1024*1024)
     expires = time.monotonic() + enrollment_seconds
     session = None
@@ -46,14 +48,14 @@ def gateway(ticket, worker_secret, upstream="http://127.0.0.1:8000", *,
         version = request.match_info.get("version")
         if version and (worker, version) not in permitted:
             raise web.HTTPForbidden()
-        headers = {"X-Worker-ID": worker, "X-Worker-Secret": worker_secret,
+        headers = {"X-Worker-ID": worker, "X-Worker-Tier": tier, "X-Worker-Secret": worker_secret,
                    "Content-Type": "application/json"}
         path = request.path
         if path == "/internal/jobs/pull":
             limit = 8 if pull_limit is None else pull_limit(worker)
             if limit == 0:
                 return web.json_response([])
-            path += f"?queue=gpu.t4&max_batch={limit}"
+            path += f"?queue={tier}&max_batch={limit}"
         try:
             async with request.app[client_key].request(
                     request.method, upstream + path, headers=headers,
@@ -78,8 +80,13 @@ def gateway(ticket, worker_secret, upstream="http://127.0.0.1:8000", *,
 
 
 async def main():
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--tier", choices=["gpu.t4", "cpu.remote"], default="gpu.t4")
+    tier = parser.parse_args().tier
     ticket = sys.stdin.readline().strip()
-    runner = web.AppRunner(gateway(ticket, dotenv_values(".env")["WORKER_SECRET"]),
+    runner = web.AppRunner(gateway(ticket, dotenv_values(".env")["WORKER_SECRET"], tier=tier,
+                                   enrollment_seconds=300 if tier == "cpu.remote" else 900),
                            access_log=None)
     await runner.setup()
     try:

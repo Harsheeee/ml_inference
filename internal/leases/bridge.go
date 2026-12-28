@@ -37,6 +37,17 @@ func Auth(secret string, next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+func workerTier(r *http.Request) string {
+	tier := r.Header.Get("X-Worker-Tier")
+	if tier == "" {
+		return "gpu.t4" // Legacy T4 workers omit the header.
+	}
+	if tier == "gpu.t4" || tier == "cpu.remote" {
+		return tier
+	}
+	return ""
+}
+
 func (b *Bridge) Heartbeat(w http.ResponseWriter, r *http.Request) {
 	var stats map[string]int
 	if r.ContentLength != 0 && json.NewDecoder(http.MaxBytesReader(w, r.Body, 512)).Decode(&stats) != nil {
@@ -46,16 +57,17 @@ func (b *Bridge) Heartbeat(w http.ResponseWriter, r *http.Request) {
 	data, _ := json.Marshal(stats)
 	ctx := r.Context()
 	id := r.Header.Get("X-Worker-ID")
-	if id == "local" {
+	tier := workerTier(r)
+	if tier == "" || id == "local" {
 		http.Error(w, "reserved worker ID", 400)
 		return
 	}
 	now := time.Now().UnixMilli()
 	_, err := b.B.Cache.TxPipelined(ctx, func(p redis.Pipeliner) error {
 		p.Set(ctx, "worker:"+id, data, 30*time.Second)
-		p.ZRemRangeByScore(ctx, "remote_workers", "-inf", strconv.FormatInt(now, 10))
-		p.ZAdd(ctx, "remote_workers", redis.Z{Score: float64(now + 30000), Member: id})
-		p.Expire(ctx, "remote_workers", time.Minute)
+		p.ZRemRangeByScore(ctx, broker.WorkerSet(tier), "-inf", strconv.FormatInt(now, 10))
+		p.ZAdd(ctx, broker.WorkerSet(tier), redis.Z{Score: float64(now + 30000), Member: id})
+		p.Expire(ctx, broker.WorkerSet(tier), time.Minute)
 		return nil
 	})
 	if err != nil {
@@ -75,7 +87,8 @@ type leased struct {
 func (b *Bridge) Pull(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	n, err := strconv.Atoi(query.Get("max_batch"))
-	if err != nil || n < 1 || n > 8 || query.Get("queue") != "gpu.t4" {
+	tier := workerTier(r)
+	if err != nil || n < 1 || n > 8 || tier == "" || query.Get("queue") != tier {
 		http.Error(w, "invalid queue or batch size", 400)
 		return
 	}
@@ -89,7 +102,7 @@ func (b *Bridge) Pull(w http.ResponseWriter, r *http.Request) {
 	jobs := []api.Job{}
 	deadline := time.Now().Add(25 * time.Millisecond)
 	for len(jobs) < n && time.Now().Before(deadline) {
-		d, ok, err := ch.Get("gpu.t4", false)
+		d, ok, err := ch.Get(tier, false)
 		if err != nil {
 			http.Error(w, "queue unavailable", 503)
 			return
@@ -102,7 +115,7 @@ func (b *Bridge) Pull(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		var j api.Job
-		if json.Unmarshal(d.Body, &j) != nil || len(j.ID) != 32 || j.Tier != "gpu.t4" {
+		if json.Unmarshal(d.Body, &j) != nil || len(j.ID) != 32 || j.Tier != tier {
 			d.Reject(false)
 			continue
 		}

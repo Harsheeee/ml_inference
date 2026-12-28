@@ -116,7 +116,13 @@ type Model struct {
 	VRAM, Width          int
 }
 
-var builtins = map[string]string{"demo/digits": "gpu.small", "demo/mean": "gpu.small", "demo/local-double": "gpu.small", "demo/remote-double": "gpu.t4"}
+var builtins = map[string]string{
+	"demo/digits":        "gpu.small",
+	"demo/mean":          "gpu.small",
+	"demo/local-double":  "gpu.small",
+	"demo/remote-double": "gpu.t4",
+	"demo/cpu-double":    "cpu.remote",
+}
 
 func (s *Store) Resolve(ctx context.Context, slug string) (Model, error) {
 	if tier, ok := builtins[slug]; ok {
@@ -153,7 +159,7 @@ func (s *Store) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 	d.DisallowUnknownFields()
-	if d.Decode(&in) != nil || d.Decode(new(any)) != io.EOF || !slugPattern.MatchString(in.Slug) || builtins[in.Slug] != "" || in.Framework != "onnx" || (in.Tier != "gpu.small" && in.Tier != "gpu.t4") || in.Width < 0 || in.Width > 4096 || in.VRAM < 0 || in.VRAM > 16384 || len(in.Files) > 16 {
+	if d.Decode(&in) != nil || d.Decode(new(any)) != io.EOF || !slugPattern.MatchString(in.Slug) || builtins[in.Slug] != "" || in.Framework != "onnx" || (in.Tier != "gpu.small" && in.Tier != "gpu.t4" && in.Tier != "cpu.remote") || in.Width < 0 || in.Width > 4096 || in.VRAM < 0 || in.VRAM > 16384 || len(in.Files) > 16 {
 		http.Error(w, "invalid model metadata", 400)
 		return
 	}

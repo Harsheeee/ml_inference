@@ -1,12 +1,9 @@
 """Stage or launch a private Kaggle notebook and verify an idle remote queue."""
 import argparse
-from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import re
-import secrets
-import signal
 import subprocess
 import sys
 import tempfile
@@ -16,6 +13,7 @@ from dotenv import dotenv_values
 import requests
 
 from worker.notebook import build
+from worker.transport import relay, tunnel
 
 
 SLUG = "ml-inference-t4-worker"
@@ -54,42 +52,6 @@ def push(env, origin="", ticket=""):
         package(Path(temp), env["KAGGLE_USERNAME"], origin, ticket)
         flags = ["--timeout", "3000"] if origin else ["--no-run"]
         cli(env, "push", "-p", temp, "--accelerator", "NvidiaTeslaT4", *flags)
-
-
-@contextmanager
-def relay():
-    ticket = secrets.token_urlsafe(32)
-    proc = subprocess.Popen([sys.executable, "-m", "worker.gateway"],
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    try:
-        proc.stdin.write(ticket + "\n")
-        proc.stdin.close()
-        port = proc.stdout.readline().strip()
-        if not port.isdigit():
-            raise SystemExit("Worker relay failed to start")
-        yield port, ticket
-    finally:
-        proc.terminate()
-        proc.wait(timeout=10)
-
-
-@contextmanager
-def tunnel(port):
-    proc = subprocess.Popen([sys.executable, "tunnel.py", "--port", port], stdout=subprocess.PIPE, text=True)
-    try:
-        for line in proc.stdout:
-            if line.startswith("https://"):
-                yield line.strip(), proc
-                return
-        raise SystemExit("Could not establish a verified HTTPS tunnel")
-    finally:
-        if proc.poll() is None:
-            proc.send_signal(signal.SIGINT)
-            try:
-                proc.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
 
 
 def online():

@@ -45,3 +45,10 @@ htmlcov/
 *.prof
 /build/
 /dist/
+
+# Terraform local state can contain account-specific infrastructure details
+.terraform/
+*.tfstate*
+*.tfvars
+*.tfvars.json
+*.tfplan

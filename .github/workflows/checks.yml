@@ -17,11 +17,22 @@ jobs:
         run: |
           test -z "$(git ls-files -ci --exclude-standard)"
           test -z "$(gofmt -l cmd internal)"
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.12.2"
+      - name: Validate CPU worker infrastructure without AWS access
+        run: |
+          terraform -chdir=infra/aws-cpu fmt -check
+          terraform -chdir=infra/aws-cpu init -backend=false -input=false -lockfile=readonly
+          terraform -chdir=infra/aws-cpu validate
+          bash -n infra/aws-cpu/bootstrap.sh
       - name: Run isolated Go and Python suites
         run: |
           python -m venv .venv
           .venv/bin/python -m pip install -r requirements-test.txt
-          .venv/bin/python tests/run.py
+          python -m venv "$RUNNER_TEMP/inference-cpu"
+          "$RUNNER_TEMP/inference-cpu/bin/python" -m pip install -r infra/aws-cpu/requirements.txt
+          TEST_CPU_PYTHON="$RUNNER_TEMP/inference-cpu/bin/python" .venv/bin/python tests/run.py
           .venv/bin/python -m worker.notebook
           git diff --exit-code remote_worker.ipynb
       - name: Validate Compose and build the API

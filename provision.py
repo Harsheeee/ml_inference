@@ -22,6 +22,7 @@ def main():
             conn.execute(Path("db/001_init.sql").read_text())
         conn.execute(Path("db/004_accounts.sql").read_text())
         conn.execute(Path("db/005_email_otp.sql").read_text())
+        conn.execute(Path("db/006_remote_cpu.sql").read_text())
         with conn.transaction():
             user = conn.execute("""
                 INSERT INTO users(email,password_hash) VALUES (%s,'!')

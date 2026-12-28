@@ -23,7 +23,7 @@ def validate_origin(url):
 def preflight(engine):
     sample = {"version_id": "", "model": "demo/remote-double", "inputs": [2, 4]}
     if engine.run([sample]) != [[4, 8]]:
-        raise RuntimeError("GPU self-test returned an unexpected result")
+        raise RuntimeError("Worker self-test returned an unexpected result")
 
 
 def main():
@@ -32,9 +32,12 @@ def main():
     validate_origin(url)
     minutes = int(os.getenv("WORKER_MINUTES", "0"))
     deadline = time.monotonic() + 60 * minutes if minutes else None
-    headers = {"X-Worker-Secret": os.environ["WORKER_SECRET"],
+    tier = os.getenv("WORKER_TIER", "gpu.t4")
+    if tier not in ("gpu.t4", "cpu.remote"):
+        raise ValueError("Invalid remote worker tier")
+    headers = {"X-Worker-Tier": tier, "X-Worker-Secret": os.environ["WORKER_SECRET"],
                "X-Worker-ID": str(uuid.uuid4())}
-    engine = Engine(url, headers, cpu=os.getenv("WORKER_CPU") == "1")
+    engine = Engine(url, headers, cpu=tier == "cpu.remote" or os.getenv("WORKER_CPU") == "1")
 
     preflight(engine)
     sessions = threading.local()
@@ -86,7 +89,7 @@ def main():
     failures = 0
     while deadline is None or time.monotonic() < deadline:
         try:
-            jobs = post("jobs/pull?queue=gpu.t4&max_batch=8").json()
+            jobs = post(f"jobs/pull?queue={tier}&max_batch=8").json()
             failures = 0
             if not jobs:
                 time.sleep(.25)

@@ -116,7 +116,7 @@ class Engine:
             return self.sessions[key]
         if key == "demo/digits":
             model = (Path(__file__).resolve().parents[1] / "benchmarks/digits.onnx").read_bytes()
-        elif key in ("demo/local-double", "demo/remote-double"):
+        elif key in ("demo/local-double", "demo/remote-double", "demo/cpu-double"):
             from worker.fixture import model_bytes
             model = model_bytes()
         else:

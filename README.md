@@ -1,24 +1,37 @@
 # Distributed ML Inference
 
-Serve ONNX models from a local GPU and remote Kaggle workers through one Go API. Clients can wait for a prediction or poll for a result. Model owners can query usage, latency percentiles and failures by version.
+Serve ONNX models through a Go API with a local GPU worker and an optional, temporary AWS EC2 CPU worker. Clients can wait for a result or poll by job ID. Model owners can query usage, latency percentiles and failures by version.
 
-[Setup](#setup) · [API guide](docs/API.md) · [OpenAPI](docs/openapi.yaml) · [Kaggle](#private-kaggle-deployment) · [Monitoring](#run-with-monitoring) · [Tests](#full-isolated-test-suite)
+[Architecture](docs/architecture.md) · [Setup](#setup) · [API guide](docs/API.md) · [OpenAPI](docs/openapi.yaml) · [AWS operator guide](docs/aws-cpu-design.md) · [Tests](#full-isolated-test-suite)
+
+## Architecture
 
 ```mermaid
 flowchart LR
-    Client --> API[Go API]
-    API --> MQ[RabbitMQ]
-    MQ --> Local[Local Python worker]
-    Remote[Kaggle workers] <-->|HTTPS relay| API
-    API --> Redis[(Redis)]
+    Client -->|HTTP 8000| API[Go API]
+    API <--> DB[(PostgreSQL)]
+    API <--> Redis[(Redis)]
+    API <-->|Publish and pull| MQ[RabbitMQ]
+    MQ -->|AMQP| Local[Local Python worker]
     Local --> Redis
-    API --> DB[(Postgres)]
-    Local --> R2[Optional R2 storage]
-    Remote --> R2
-    Grafana --> Prometheus --> API
+    Controller[Local AWS controller] -->|Read metrics| API
+    Controller -->|Launch and terminate| EC2[EC2 CPU worker]
+    EC2 <-->|Outbound HTTPS| Relay[Worker relay]
+    Relay <--> API
+    Local -.-> R2[Optional R2 weights]
+    EC2 -.-> R2
+    Grafana --> Prometheus -->|Scrape 9108| API
 ```
 
-The API uses port 8000. RabbitMQ routes jobs by hardware tier. Redis holds leases, short-lived results and buffered metrics. Postgres stores accounts, model versions and job history. The monitoring listener stays separate from the public API.
+The model selects one queue. Jobs stay on that queue during retries. The API never starts cloud instances on its own.
+
+| Queue | Worker | Built-in model |
+| --- | --- | --- |
+| `gpu.small` | Local CUDA worker or local CPU test mode | `demo/local-double` |
+| `cpu.remote` | EC2 CPU worker or loopback test worker | `demo/cpu-double` |
+| `gpu.t4` | Legacy remote GPU integration, optional | `demo/remote-double` |
+
+**Verified on EC2** — One Mumbai `t3.small` returned `[6,-14,1]` for `[3,-7,0.5]` with R2 disabled. Cleanup confirmed zero remaining project instances and volumes. The [throughput results](#local-comparison-and-recovery-results) below were measured locally.
 
 ## Try the tests without cloud credentials
 
@@ -85,7 +98,7 @@ The API uses Argon2id password hashes, signed access JWTs and database-backed se
 
 ## Model uploads and predictions
 
-**R2 is disabled by default.** The built-in demo/local-double and demo/remote-double generate the ONNX model in memory. The smoke test, local benchmarks and chaos test use no R2 calls. The optional live R2 benchmarks contact storage even with this switch off. Registered models already in the local disk cache can still run. Cache misses cannot obtain new download URLs while R2 is disabled.
+**R2 is disabled by default.** The built-in `demo/local-double`, `demo/cpu-double` and `demo/remote-double` generate the ONNX model in memory. The smoke test, local benchmarks and chaos test use no R2 calls. The optional live R2 benchmarks contact storage even with this switch off. Registered models already in the local disk cache can still run. Cache misses cannot obtain new download URLs while R2 is disabled.
 
 ### Optional storage access
 
@@ -143,28 +156,28 @@ Allow about a minute for the metrics flush and 30-second owner-specific cache. D
 
 ## Remote workers
 
-### Private Kaggle deployment
+### Try the CPU queue locally
 
-Keep the [monitored Compose stack](#run-with-monitoring) running. Install [cloudflared](https://github.com/cloudflare/cloudflared/releases) for your platform and make it executable at `.venv/bin/cloudflared`. The launcher also uses `curl` for its DNS fallback. Install the CLI in the existing venv with `.venv/bin/python -m pip install -r requirements-kaggle.txt`. Add your Kaggle profile handle as KAGGLE_USERNAME and a [Kaggle API token](https://www.kaggle.com/settings/api) as KAGGLE_API_TOKEN to the laptop's ignored .env.
+Start the API as described in [Setup](#setup). In a second terminal, run the remote worker against the loopback API for five minutes. This uses the laptop CPU and requires no AWS account or R2 access.
 
-1. Start with an idle gpu.t4 queue and no other remote workers. Run `.venv/bin/python kaggle_worker.py run`. This creates or updates the private `ml-inference-t4-worker` notebook. Save personal edits separately. Keep this process and the laptop online.
-2. The launcher opens a loopback relay and a temporary HTTPS tunnel. It pushes a timed GPU run, waits for a heartbeat and checks one in-memory prediction. Kaggle editor secrets are unnecessary for CLI runs. A private run contains a single-use enrollment code valid for up to 15 minutes. Treat the private notebook as sensitive. The worker exchanges the code over HTTPS for an in-memory token limited to this relay. The relay forwards worker operations and restricts downloads to model versions assigned through its pull route. WORKER_SECRET stays on the laptop.
-3. Use `.venv/bin/python kaggle_worker.py status` for Kaggle's run state and `.venv/bin/python kaggle_worker.py check` for a single test against online remote workers. Inspect worker heartbeats and GPU readings in Grafana. A saved notebook alone does not indicate an online worker.
-4. Stop the Kaggle session when finished and close the local tunnel with Ctrl+C. This invalidates the relay token. Closing the tunnel alone does not cancel a Kaggle session.
+```bash
+CONTROL_URL=http://127.0.0.1:8000 WORKER_TIER=cpu.remote WORKER_MINUTES=5 .venv/bin/python -m worker.remote
+```
 
-The automatic notebook must start within 15 minutes of packaging. Start a fresh deployment if the tunnel changes or that interval expires. Each visible device (up to two) runs an independent worker with its own GPU, heartbeat, disk cache and CUDA self-test. Workers stop pulling after 30 minutes and finish the current batch. The CLI requests a 50-minute session timeout. Adjust the launch parameters in worker/notebook.py and regenerate with `.venv/bin/python -m worker.notebook` after source changes. Two GPU processes can each download a model on their first cache miss. The default check uses in-memory weights and requires no R2 access.
+Send a [CPU prediction](docs/API.md#try-the-remote-cpu-queue) in another terminal. Stop this worker and allow 30 seconds for its heartbeat to expire before testing EC2.
 
-### Verified Kaggle behavior
+### Run a short EC2 session
 
-A private run on 24 December 2026 registered two T4 workers through the temporary relay. Both completed predictions for the registered demo/double-t4 model while the laptop processed demo/local-double. Six registered predictions succeeded with two Class B reservations and no Class A reservations. Grafana's Prometheus data source reported two remote workers and one local worker. This was a functional check. The earlier benchmark tables describe local hardware.
+Follow the [AWS operator guide](docs/aws-cpu-design.md) for prerequisites, Terraform setup, launch and cleanup. Existing databases need [migration 006](db/006_remote_cpu.sql). To preview the worker bundle offline, run the following commands.
 
-New Kaggle sessions start with empty caches. With R2_ENABLED=false, use demo/remote-double for verification. Registered models require a cached copy on every eligible worker or temporary storage access. A successful in-memory check alone does not verify a registered model.
+```bash
+.venv/bin/python -m pip install -r requirements-aws.txt
+.venv/bin/python aws_worker.py plan
+```
 
-### Manual and local operation
+Keep `AWS_CPU_ENABLED=false` between runs. An armed controller can launch one On-Demand CPU instance with a ten-minute termination target. Compute, storage and public IPv4 can consume credits. The laptop hosts the API, worker relay and controller throughout the session.
 
-Run `.venv/bin/python tunnel.py` for an interactive session or add `--check` to verify HTTPS and close it. The helper checks for an unauthenticated 401, falling back to public DNS and curl with TLS verification if local DNS fails. Only use a current tunnel you control. The tunnel exposes the authenticated API publicly. Upload [remote_worker.ipynb](remote_worker.ipynb) manually or use `.venv/bin/python kaggle_worker.py stage` to save it without running. For interactive Kaggle sessions only, enable GPU and Internet, attach WORKER_SECRET under [Add-ons → Secrets](https://github.com/Kaggle/kaggle-cli/blob/main/docs/kernels.md#using-secrets-in-kernels) and paste your current tunnel URL when prompted. Outside Kaggle, the notebook uses a masked secret prompt.
-
-For laptop-only verification, run `CONTROL_URL=http://127.0.0.1:8000 .venv/bin/python -m worker.remote`. The worker sends heartbeats every 15 seconds, pulls up to eight jobs and renews active leases every eight seconds. A lease expires after 30 seconds without renewal or 15 minutes total. The sweeper checks every five seconds. After three retries a failed job enters inference.dlq.
+The older T4 notebook and benchmark tools remain in the repository for reference. Neither the local nor AWS path requires Kaggle.
 
 ## Run with monitoring
 
@@ -175,7 +188,7 @@ docker compose -f docker-compose.yml -f compose.monitor.yml up -d --build
 .venv/bin/python -m worker.local
 ```
 
-Open [Inference](http://127.0.0.1:3000/d/ml-inference/inference) with username `admin` and GRAFANA_PASSWORD. Grafana applies this initial password when creating its volume. [Prometheus](http://127.0.0.1:9090) scrapes [private metrics](http://127.0.0.1:9108/metrics) every 15 seconds. Only port 8000 belongs on the tunnel. Dashboard request rates and p95 are grouped by HTTP status. A 202 measures submission latency. GPU readings are device-wide samples. Use the same two Compose files with `down` to stop the stack and retain data.
+Open [Inference](http://127.0.0.1:3000/d/ml-inference/inference) with username `admin` and GRAFANA_PASSWORD. Grafana applies this initial password when creating its volume. [Prometheus](http://127.0.0.1:9090) scrapes [private metrics](http://127.0.0.1:9108/metrics) every 15 seconds. Keep metrics private. The AWS tunnel exposes only the worker relay. Dashboard request rates and p95 are grouped by HTTP status. A 202 measures submission latency. GPU readings are device-wide samples. Use the same two Compose files with `down` to stop the stack and retain data.
 
 Set REQUIRE_ONLINE_WORKER=true to reject new submissions with 429 and Retry-After when the selected tier lacks a local consumer or recent remote heartbeat. The default preserves offline queues. Jobs remain on their requested hardware tier.
 
@@ -217,7 +230,7 @@ Run from the repository root with Docker running. No application credentials are
 .venv/bin/python tests/run.py
 ```
 
-The runner creates disposable Postgres, Redis and RabbitMQ containers on random loopback ports. It runs the migrations, Go tests with race detection, vet, Python unit and integration tests, and offline benchmark checks. The S3 fixture runs on loopback. Tests do not start Kaggle jobs, issue real R2 requests or run load benchmarks. The runner prints statement coverage and removes its containers on exit. Python coverage includes application and operator modules and excludes benchmarks and tests.
+The runner creates disposable Postgres, Redis and RabbitMQ containers on random loopback ports. It runs the migrations, Go tests with race detection, vet, Python unit and integration tests, and offline benchmark checks. The S3 fixture runs on loopback. The CPU integration test uses a local TLS relay. Tests use no cloud compute, live R2 requests or load benchmarks. The runner prints statement coverage and removes its containers on exit. Python coverage includes application and operator modules and excludes benchmarks and tests.
 
 For a CUDA-capable installation with requirements-cuda.txt installed, use `TEST_CUDA=1 .venv/bin/python tests/run.py` to include the hardware inference check. The default run uses CPU inference and skips that check. CI uses the default run.
 
@@ -266,21 +279,11 @@ The [20-second runs](benchmarks/stress.json) peaked at 64 clients. Increasing co
 
 For the shorter Locust smoke test, use `.venv/bin/locust -f benchmarks/locustfile.py --headless -u 8 -r 1000 -t 3s --only-summary`. It sends 24 predictions to demo/local-double with the normal key. A separate recovery test reclaimed eight interrupted HTTP leases, rejected stale completions and dead-lettered an exhausted job.
 
-### Distributed CUDA and worker recovery benchmark
-
-Use an exclusive development stack with both queues drained and workers stopped. Wait 30 seconds for old heartbeats to expire. Keep R2 disabled. Install the benchmark and Kaggle requirements, configure the tunnel as described above and run from the repository root.
-
-```bash
-.venv/bin/python -m benchmarks.fleet_probe
-```
-
-This consumes Kaggle GPU quota. The benchmark permits 30 minutes for one-time enrollment while Kaggle allocates GPUs. The regular worker keeps the 15-minute window. It pushes a separate private notebook named `ml-inference-t4-benchmark`, starts temporary local CUDA workers, and uses the short-lived benchmark key. Only the temporary notebook contains fault injection. The relay can pause one GPU and limit each pull to one or eight jobs. Each batching mode includes a short eight-user Locust check. The timed runs use closed-loop HTTP clients and validate every doubled vector. Requests that return 202 are polled to completion. Latency includes queueing, transport and polling. Percentiles use nearest rank, and throughput includes draining outstanding requests.
-
-The 45-second recovery run interrupts one worker after five seconds of traffic. The supervisor checks for SIGKILL and confirms the interruption with a one-time value from that batch. The test checks that the surviving GPU takes the same job IDs on retry and that the clients receive the correct results. The separate `benchmarks/chaos.py` test exercises retry exhaustion and the dead-letter queue.
+### Worker recovery and local benchmarks
 
 #### Local comparison and recovery results
 
-Run `.venv/bin/python -m benchmarks.distributed` under the same idle conditions for a local-only comparison. The [RTX 2050 results](benchmarks/local_double.json) use 16 clients on `demo/local-double`, a five-second warmup per setting and 20 seconds of measured traffic. All 24,267 measured outputs passed validation.
+Run `.venv/bin/python -m benchmarks.distributed` with the GPU queues drained, workers stopped and R2 disabled for a local-only comparison. The [RTX 2050 results](benchmarks/local_double.json) use 16 clients on `demo/local-double`, a five-second warmup per setting and 20 seconds of measured traffic. All 24,267 measured outputs passed validation.
 
 | Maximum batch | Completed | Requests/s | p50 ms | p95 ms | p99 ms |
 |---:|---:|---:|---:|---:|---:|
@@ -305,7 +308,7 @@ The [default report](benchmarks/r2_results.json) includes direct reads, single-i
 
 ## Operating limits
 
-- Run one control plane and use trusted uploaders and workers. Each worker secret grants access to all ready model downloads. ONNX sessions run on the host without isolation.
+- Run one control plane and use trusted uploaders and workers. The permanent worker secret grants access to all ready model downloads. The EC2 relay limits downloads to assigned versions. ONNX sessions run on the host without isolation.
 - Use a self-contained model.onnx with one dynamic-batch float32 matrix input and a numeric first output with the same batch dimension. The worker consumes only model.onnx. Sidecar files are stored. The disk cache defaults to ~/.cache/ml-inference and prunes old UUID-named ONNX files on insertion according to MODEL_CACHE_MB (4096 by default). Allow additional space for one temporary download.
 - GPU eviction uses device 0 memory and model estimates with an 80% target. This is a soft limit. Size models to fit the device and finish remote downloads plus inference within a lease.
 - RabbitMQ delivery is at least once. A crash between publishing and acknowledgment can duplicate work. The API reconnects on demand and the local worker retries after three seconds. The local worker suppresses completed redeliveries for 24 hours. Use one local consumer. Clean up abandoned staging uploads in R2.

@@ -157,6 +157,7 @@ Built-in demos are callable directly and are omitted from the list.
 | --- | --- | --- |
 | `demo/mean` | `[1,2,3]` → `2` | Local worker |
 | `demo/local-double` | `[1,3]` → `[2,6]` | Local worker |
+| `demo/cpu-double` | `[1,3]` → `[2,6]` | [Remote CPU worker](aws-cpu-design.md) |
 | `demo/remote-double` | `[1,3]` → `[2,6]` | Online T4 worker |
 | `demo/digits` | 64 normalized pixel values → classifier output | Local worker and [prepared fixture](../README.md#sustained-cuda-stress-test) |
 
@@ -179,6 +180,17 @@ By default submission returns HTTP 202 with a 32-character hexadecimal ID, for e
 | `{"status":"failed"}` | Stop polling and report the job ID to the operator. |
 
 Check the JSON status even on HTTP 200. Only the submitting account can read a job. Save terminal results within five minutes. A missing, expired or inaccessible job returns 404.
+
+### Try the remote CPU queue
+
+Start the [loopback worker](../README.md#try-the-cpu-queue-locally) or coordinate an [EC2 session](aws-cpu-design.md) with the operator. Reuse the Bash `api` helper from [First prediction](#first-prediction). Submit once and repeat only the GET while the status is queued or processing.
+
+```bash
+job=$(api "$BASE_URL/models/demo/cpu-double/predict" -d '{"inputs":[3,-7,0.5]}' | jq -er '.job_id')
+api "$BASE_URL/jobs/$job"
+```
+
+Expect `{"status":"completed","result":[6,-14,1]}`. No upload is needed. A 202 confirms acceptance even if EC2 is still booting. With offline queueing enabled, the job can remain queued until a CPU worker connects. Submitting a job never launches EC2 by itself. With online admission enabled, an offline tier returns 429.
 
 ## Python client
 
@@ -241,7 +253,7 @@ The 201 response contains a version UUID in `id`, an integer `version` and an `u
 | --- | --- |
 | `slug` | Required. Two slash-separated parts, each 1–63 lowercase letters, digits or hyphens. Start each part with a letter or digit. Built-in names are reserved. |
 | `framework` | Required. Use `onnx`. |
-| `hardware_tier` | Required. Use `gpu.small` for local or `gpu.t4` for remote workers. |
+| `hardware_tier` | Required. Use `gpu.small` for local GPU, `cpu.remote` for remote CPU or `gpu.t4` for remote GPU. |
 | `filenames` | Required. Include `model.onnx`. Up to 16 unique names of 1–96 ASCII characters. Start with a letter or digit, then use letters, digits, dots, underscores or hyphens. |
 | `task_type` | Optional string describing the task. Defaults to an empty string. |
 | `input_width` | Optional. Default 0 allows variable widths. Values 1–4,096 enforce an exact length. |

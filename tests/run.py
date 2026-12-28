@@ -34,7 +34,7 @@ def run():
                          RABBITMQ_DEFAULT_USER="tester", RABBITMQ_DEFAULT_PASS=password)
         cache = service(stack, "redis:7-alpine", 6379)
         dsn = f"postgres://postgres:{password}@{pg}/postgres?sslmode=disable"
-        env = dict(os.environ, DATABASE_URL=dsn, REDIS_ADDR=cache, REDIS_PASSWORD="",
+        env = dict(os.environ, TEST_PYTHON=sys.executable, DATABASE_URL=dsn, REDIS_ADDR=cache, REDIS_PASSWORD="",
                    RABBITMQ_ADDR=rabbit, RABBITMQ_USER="tester", RABBITMQ_PASSWORD=password,
                    WORKER_SECRET=secrets.token_hex(), API_KEY=secrets.token_hex(),
                    MODEL_CACHE=str(temp / "models"), R2_ENABLED="false",

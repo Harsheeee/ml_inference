@@ -39,7 +39,7 @@ func Handlers(b *broker.Broker, public http.Handler) (http.Handler, http.Handler
 			return
 		}
 		defer ch.Close()
-		for _, name := range []string{"gpu.small", "gpu.t4", "inference.dlq"} {
+		for _, name := range []string{"gpu.small", "gpu.t4", "cpu.remote", "inference.dlq"} {
 			q, err := ch.QueueInspect(name)
 			if err != nil {
 				fail()
@@ -66,7 +66,13 @@ func Handlers(b *broker.Broker, public http.Handler) (http.Handler, http.Handler
 			reserved.WithLabelValues(class).Set(float64(v))
 		}
 		gpu.Reset()
-		ids, err := b.RemoteWorkers(ctx)
+		cpu, err := b.RemoteWorkers(ctx, "cpu.remote")
+		if err != nil {
+			fail()
+			return
+		}
+		workers.WithLabelValues("cpu.remote").Set(float64(len(cpu)))
+		ids, err := b.RemoteWorkers(ctx, "gpu.t4")
 		if err != nil {
 			fail()
 			return

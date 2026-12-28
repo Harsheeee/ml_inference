@@ -618,6 +618,10 @@ paths:
   /models/{owner}/{slug}/predict:
     post:
       operationId: predict
+      description: >-
+        The model selects its hardware tier. For example, demo/cpu-double uses
+        cpu.remote. A submission cannot start EC2 by itself. Poll the returned
+        job ID after a 202, including when a synchronous wait times out.
       tags:
       - Inference
       summary: Submit a single input vector (64 KiB body limit)
@@ -935,6 +939,7 @@ components:
           enum:
           - gpu.small
           - gpu.t4
+          - cpu.remote
         task_type:
           type: string
         is_public:
@@ -960,6 +965,7 @@ components:
           enum:
           - gpu.small
           - gpu.t4
+          - cpu.remote
         task_type:
           type: string
         is_public:
