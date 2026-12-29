@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -13,6 +15,7 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/redis/go-redis/v9"
 	"ml-inference/internal/api"
+	"ml-inference/internal/contract"
 	"ml-inference/internal/registry"
 )
 
@@ -107,7 +110,7 @@ func (b *Broker) setup() error {
 	if _, err := ch.QueueDeclare("inference.dlq", true, false, false, false, nil); err != nil {
 		return err
 	}
-	for _, tier := range []string{"gpu.small", "gpu.t4", "cpu.remote"} {
+	for _, tier := range append(slices.Clone(contract.LocalQueues), "gpu.t4", "cpu.remote") {
 		_, err := ch.QueueDeclare(tier, true, false, false, false, amqp.Table{"x-dead-letter-exchange": "", "x-dead-letter-routing-key": "inference.dlq", "x-max-priority": int32(3)})
 		if err != nil {
 			return err
@@ -158,8 +161,23 @@ func (b *Broker) Submit(ctx context.Context, j api.Job) error {
 	if err != nil {
 		return err
 	}
+	j.Framework = model.Framework
+	if model.Schema != nil {
+		if j.Named == nil {
+			return fmt.Errorf("%w: expected named inputs", api.ErrInput)
+		}
+		j.Inputs, j.Payload, err = model.Schema.Bind(j.Named)
+		if err != nil {
+			return fmt.Errorf("%w: %v", api.ErrInput, err)
+		}
+		if j.Payload != "" {
+			j.InputKind = model.Schema.Fields[0].Type
+		}
+	} else if j.Named != nil {
+		return fmt.Errorf("%w: expected numeric array", api.ErrInput)
+	}
 	if model.Width != 0 && len(j.Inputs) != model.Width {
-		return api.ErrInput
+		return fmt.Errorf("%w: expected %d features", api.ErrInput, model.Width)
 	}
 	j.User, j.Tier, j.Version, j.VRAM = p.User, model.Tier, model.Version, model.VRAM
 	return b.send(ctx, j, false, false)
@@ -195,16 +213,18 @@ func (b *Broker) enqueue(ctx context.Context, j api.Job, retry, dead bool) (*amq
 	if err := b.connect(); err != nil {
 		return nil, err
 	}
+	queue := contract.Queue(j.Tier, j.Framework)
 	if !retry {
-		q, err := b.ch.QueueInspect(j.Tier)
+		q, err := b.ch.QueueInspect(queue)
 		if err != nil {
 			return nil, err
 		}
 		if os.Getenv("REQUIRE_ONLINE_WORKER") == "true" {
-			if j.Tier == "gpu.small" && q.Consumers == 0 {
+			local := slices.Contains(contract.LocalQueues, queue)
+			if local && q.Consumers == 0 {
 				return nil, api.ErrBusy
 			}
-			if j.Tier != "gpu.small" {
+			if !local {
 				workers, err := b.RemoteWorkers(ctx, j.Tier)
 				if err != nil {
 					return nil, err
@@ -226,7 +246,7 @@ func (b *Broker) enqueue(ctx context.Context, j api.Job, retry, dead bool) (*amq
 			return nil, err
 		}
 	}
-	ex, routing := exchange, "infer."+j.Tier
+	ex, routing := exchange, "infer."+queue
 	if dead {
 		ex, routing = "", "inference.dlq"
 	}

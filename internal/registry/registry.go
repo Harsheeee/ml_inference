@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
+	"ml-inference/internal/contract"
 )
 
 type Store struct {
@@ -114,6 +115,8 @@ type Model struct {
 	Version, Tier, Owner string
 	Public               bool
 	VRAM, Width          int
+	Framework            string
+	Schema               *contract.Schema
 }
 
 var builtins = map[string]string{
@@ -126,12 +129,20 @@ var builtins = map[string]string{
 
 func (s *Store) Resolve(ctx context.Context, slug string) (Model, error) {
 	if tier, ok := builtins[slug]; ok {
-		return Model{Tier: tier, Public: true}, nil
+		width := 0
+		if slug == "demo/digits" {
+			width = 64
+		}
+		return Model{Tier: tier, Public: true, Width: width, Framework: "onnx"}, nil
 	}
 	m, err := cached(ctx, s, "model:"+slug, func(m *Model) error {
-		return s.DB.QueryRow(ctx, `SELECT v.id::text,hardware_tier,owner_id::text,is_public,coalesce(vram_mb_estimate,0),coalesce((input_schema_json->>'width')::int,0)
- FROM models m JOIN model_versions v ON m.id=v.model_id WHERE slug=$1 AND status='ready' ORDER BY version DESC LIMIT 1`, slug).Scan(&m.Version, &m.Tier, &m.Owner, &m.Public, &m.VRAM, &m.Width)
+		return s.DB.QueryRow(ctx, `SELECT v.id::text,hardware_tier,owner_id::text,is_public,coalesce(vram_mb_estimate,0),coalesce((input_schema_json->>'width')::int,0),framework,v.input_schema
+ FROM models m JOIN model_versions v ON m.id=v.model_id WHERE slug=$1 AND status='ready' ORDER BY version DESC LIMIT 1`, slug).Scan(&m.Version, &m.Tier, &m.Owner, &m.Public, &m.VRAM, &m.Width, &m.Framework, &m.Schema)
 	})
+	// A pre-migration Redis entry can only describe an ONNX model.
+	if err == nil && m.Framework == "" {
+		m.Framework = "onnx"
+	}
 	if err == nil && !m.Public && m.Owner != Current(ctx).User {
 		return Model{}, pgx.ErrNoRows
 	}
@@ -150,16 +161,17 @@ func reply(w http.ResponseWriter, code int, v any) {
 func (s *Store) Create(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Slug, Framework string
-		Tier            string   `json:"hardware_tier"`
-		Task            string   `json:"task_type"`
-		Public          bool     `json:"is_public"`
-		VRAM            int      `json:"vram_mb_estimate"`
-		Width           int      `json:"input_width"`
-		Files           []string `json:"filenames"`
+		Schema          *contract.Schema `json:"input_schema"`
+		Tier            string           `json:"hardware_tier"`
+		Task            string           `json:"task_type"`
+		Public          bool             `json:"is_public"`
+		VRAM            int              `json:"vram_mb_estimate"`
+		Width           int              `json:"input_width"`
+		Files           []string         `json:"filenames"`
 	}
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536))
 	d.DisallowUnknownFields()
-	if d.Decode(&in) != nil || d.Decode(new(any)) != io.EOF || !slugPattern.MatchString(in.Slug) || builtins[in.Slug] != "" || in.Framework != "onnx" || (in.Tier != "gpu.small" && in.Tier != "gpu.t4" && in.Tier != "cpu.remote") || in.Width < 0 || in.Width > 4096 || in.VRAM < 0 || in.VRAM > 16384 || len(in.Files) > 16 {
+	if d.Decode(&in) != nil || d.Decode(new(any)) != io.EOF || !slugPattern.MatchString(in.Slug) || builtins[in.Slug] != "" || (in.Tier != "cpu.local" && in.Tier != "gpu.small" && in.Tier != "gpu.t4" && in.Tier != "cpu.remote") || in.Width < 0 || in.Width > 4096 || in.VRAM < 0 || in.VRAM > 16384 || len(in.Files) > 16 {
 		http.Error(w, "invalid model metadata", 400)
 		return
 	}
@@ -171,8 +183,8 @@ func (s *Store) Create(w http.ResponseWriter, r *http.Request) {
 		}
 		seen[f] = true
 	}
-	if !seen["model.onnx"] {
-		http.Error(w, "model.onnx required", 400)
+	if err := contract.Check(in.Framework, in.Tier, seen, in.Schema, in.Width); err != nil {
+		http.Error(w, err.Error(), 400)
 		return
 	}
 	if s.sign == nil {
@@ -201,8 +213,8 @@ func (s *Store) Create(w http.ResponseWriter, r *http.Request) {
 	id := uuid.NewString()
 	prefix := "models/" + id + "/"
 	var version int
-	err = tx.QueryRow(ctx, `INSERT INTO model_versions(id,model_id,version,r2_prefix,framework,vram_mb_estimate,files)
- SELECT $1,$2,coalesce(max(version),0)+1,$3,$4,$5,$6 FROM model_versions WHERE model_id=$2 RETURNING version`, id, mid, prefix, in.Framework, in.VRAM, in.Files).Scan(&version)
+	err = tx.QueryRow(ctx, `INSERT INTO model_versions(id,model_id,version,r2_prefix,framework,vram_mb_estimate,files,input_schema)
+ SELECT $1,$2,coalesce(max(version),0)+1,$3,$4,$5,$6,$7 FROM model_versions WHERE model_id=$2 RETURNING version`, id, mid, prefix, in.Framework, in.VRAM, in.Files, in.Schema).Scan(&version)
 	if err != nil {
 		http.Error(w, "version insert failed", 503)
 		return
@@ -339,4 +351,40 @@ func (s *Store) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, 200, models)
+}
+
+// Schema uses the same visibility and version selection as prediction.
+func (s *Store) Schema(w http.ResponseWriter, r *http.Request) {
+	slug := r.PathValue("owner") + "/" + r.PathValue("slug")
+	m, err := s.Resolve(r.Context(), slug)
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, "database unavailable", 503)
+		return
+	}
+	out := map[string]any{"slug": slug, "version_id": m.Version, "framework": m.Framework, "hardware_tier": m.Tier}
+	if m.Schema != nil {
+		example := map[string]any{}
+		required := []string{}
+		for _, f := range m.Schema.Fields {
+			example[f.Name] = f.Example
+			if f.Default == nil {
+				required = append(required, f.Name)
+			}
+		}
+		out["input_schema"] = m.Schema
+		out["required"] = required
+		out["example"] = map[string]any{"inputs": example}
+	} else {
+		width := m.Width
+		if width == 0 {
+			width = 1
+		}
+		out["input_width"] = m.Width
+		out["example"] = map[string]any{"inputs": make([]float32, width)}
+	}
+	reply(w, 200, out)
 }

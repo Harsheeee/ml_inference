@@ -294,13 +294,24 @@ func TestIsolatedPlatform(t *testing.T) {
 		t.Setenv("R2_MONTHLY_A", "4")
 		t.Setenv("R2_MONTHLY_B", "4")
 		registration := strings.NewReplacer("gpu.t4", "cpu.remote", "alice/math", "alice/cpu").Replace(create)
+		registration = strings.Replace(registration, `"input_width":2`, `"input_width":2,"input_schema":{"fields":[{"name":"price","type":"number","minimum":0,"example":2},{"name":"count","type":"integer","default":4,"example":4}]}`, 1)
 		var cpu struct{ ID string }
 		if err := json.Unmarshal([]byte(call(t, owner, "POST", "/v1/models", registration, 201)), &cpu); err != nil {
 			t.Fatal(err)
 		}
 		call(t, owner, "POST", "/v1/models/"+cpu.ID+"/finalize", "", 200)
 		t.Setenv("REQUIRE_ONLINE_WORKER", "true")
-		call(t, owner, "POST", "/v1/models/alice/cpu/predict", body, 202)
+		const schema = "/v1/models/alice/cpu/schema"
+		call(t, other, "GET", schema, "", 404)
+		if got := call(t, owner, "GET", schema, "", 200); !strings.Contains(got, `"required":["price"]`) || !strings.Contains(got, cpu.ID) {
+			t.Fatal(got)
+		}
+		const prediction = "/v1/models/alice/cpu/predict"
+		call(t, owner, "POST", prediction, body, 400)
+		if got := call(t, owner, "POST", prediction, `{"inputs":{"price":-1}}`, 400); !strings.Contains(got, "inputs.price") {
+			t.Fatal(got)
+		}
+		call(t, owner, "POST", prediction, `{"inputs":{"price":2}}`, 202)
 		if strings.TrimSpace(call(t, "worker", "POST", pull, "", 200)) != "[]" {
 			t.Fatal("T4 received CPU job")
 		}
@@ -311,9 +322,49 @@ func TestIsolatedPlatform(t *testing.T) {
 		w = httptest.NewRecorder()
 		public.ServeHTTP(w, req)
 		var jobs []api.Job
-		if json.Unmarshal(w.Body.Bytes(), &jobs) != nil || len(jobs) != 1 || jobs[0].Tier != "cpu.remote" || jobs[0].Version != cpu.ID {
+		if json.Unmarshal(w.Body.Bytes(), &jobs) != nil || len(jobs) != 1 || jobs[0].Tier != "cpu.remote" || jobs[0].Version != cpu.ID || jobs[0].Framework != "onnx" || len(jobs[0].Inputs) != 2 || jobs[0].Inputs[0] != 2 || jobs[0].Inputs[1] != 4 {
 			t.Fatal("wrong CPU delivery")
 		}
 		call(t, "cpu", "POST", complete, output(jobs[0], false), 204)
+	})
+
+	t.Run("LocalRuntimeRoutingAndVersionSchema", func(t *testing.T) {
+		t.Setenv("R2_MONTHLY_A", "30")
+		t.Setenv("R2_MONTHLY_B", "30")
+		const createLocal = `{"slug":"alice/sentiment","framework":"transformers","hardware_tier":"cpu.local","is_public":true,"filenames":["config.json","model.safetensors","tokenizer.json"],"input_schema":{"fields":[{"name":"sentence","type":"text","max_length":10,"example":"hello"}]}}`
+		const schema = "/v1/models/alice/sentiment/schema"
+		const predict = "/v1/models/alice/sentiment/predict"
+		publish := func(body string) string {
+			var registered struct{ ID string }
+			if err := json.Unmarshal([]byte(call(t, owner, "POST", "/v1/models", body, 201)), &registered); err != nil {
+				t.Fatal(err)
+			}
+			call(t, owner, "POST", "/v1/models/"+registered.ID+"/finalize", "", 200)
+			return registered.ID
+		}
+		first := publish(createLocal)
+		if data := call(t, other, "GET", schema, "", 200); !strings.Contains(data, first) {
+			t.Fatal(data)
+		}
+		const input = `{"inputs":{"sentence":"hello"}}`
+		t.Setenv("REQUIRE_ONLINE_WORKER", "true")
+		call(t, owner, "POST", predict, input, 429)
+		t.Setenv("REQUIRE_ONLINE_WORKER", "false")
+		call(t, owner, "POST", predict, input, 202)
+		next := publish(strings.Replace(createLocal, "sentence", "message", 1))
+		if data := call(t, other, "GET", schema, "", 200); !strings.Contains(data, next) || !strings.Contains(data, "message") {
+			t.Fatal(data)
+		}
+		call(t, owner, "POST", predict, input, 400)
+		ch, err := b.Channel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ch.Close()
+		delivery, ok, err := ch.Get("cpu.local.transformers", true)
+		var job api.Job
+		if err != nil || !ok || json.Unmarshal(delivery.Body, &job) != nil || job.Version != first || job.Payload != "hello" || job.InputKind != "text" || job.Framework != "transformers" {
+			t.Fatal("invalid local delivery", err)
+		}
 	})
 }

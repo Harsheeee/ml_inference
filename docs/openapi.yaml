@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Distributed ML Inference API
-  version: 2.0.0
+  version: 2.1.0
   description: Public accounts, models, predictions and owner analytics. Use an access JWT for account management.
     Both JWTs and API keys work for models and jobs.
 servers:
@@ -513,7 +513,7 @@ paths:
       operationId: registerModel
       tags:
       - Models
-      summary: Create an uploading version (8 KiB metadata limit)
+      summary: Create an uploading version (64 KiB metadata limit)
       responses:
         '201':
           description: Upload each file before finalizing
@@ -615,6 +615,41 @@ paths:
                 type: string
       parameters:
       - $ref: '#/components/parameters/version_id'
+  /models/{owner}/{slug}/schema:
+    get:
+      operationId: getModelSchema
+      tags: [Inference]
+      summary: Discover the latest visible input schema and example prediction
+      parameters:
+      - $ref: '#/components/parameters/owner'
+      - $ref: '#/components/parameters/slug'
+      responses:
+        '200':
+          description: Named fields or a numeric width. Zero means variable width.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [slug, framework, hardware_tier, version_id, example]
+                properties:
+                  slug: {type: string}
+                  framework: {type: string}
+                  hardware_tier: {type: string}
+                  version_id: {type: string}
+                  input_width: {type: integer}
+                  required:
+                    type: array
+                    items: {type: string}
+                  input_schema:
+                    $ref: '#/components/schemas/InputSchema'
+                  example:
+                    $ref: '#/components/schemas/Prediction'
+        '401':
+          description: Authentication required
+        '404':
+          description: Missing or inaccessible model
+        '503':
+          description: Registry unavailable
   /models/{owner}/{slug}/predict:
     post:
       operationId: predict
@@ -624,7 +659,7 @@ paths:
         job ID after a 202, including when a synchronous wait times out.
       tags:
       - Inference
-      summary: Submit a single input vector (64 KiB body limit)
+      summary: Submit a numeric vector or named inputs (64 KiB body limit)
       responses:
         '200':
           description: Terminal result, check status
@@ -641,6 +676,12 @@ paths:
         '400':
           description: Invalid JSON, metadata, inputs or query
           content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: {type: string}
+                  schema: {type: string}
             text/plain:
               schema:
                 type: string
@@ -934,12 +975,18 @@ components:
           type: string
           enum:
           - onnx
+          - sklearn
+          - xgboost
+          - pytorch
+          - transformers
+          - llamacpp
         hardware_tier:
           type: string
           enum:
           - gpu.small
           - gpu.t4
           - cpu.remote
+          - cpu.local
         task_type:
           type: string
         is_public:
@@ -960,12 +1007,18 @@ components:
           type: string
           enum:
           - onnx
+          - sklearn
+          - xgboost
+          - pytorch
+          - transformers
+          - llamacpp
         hardware_tier:
           type: string
           enum:
           - gpu.small
           - gpu.t4
           - cpu.remote
+          - cpu.local
         task_type:
           type: string
         is_public:
@@ -978,10 +1031,9 @@ components:
           minItems: 1
           maxItems: 16
           uniqueItems: true
-          contains:
-            type: string
-            enum:
-            - model.onnx
+          description: Required files depend on framework and input type. See docs/model-inputs.md.
+        input_schema:
+          $ref: '#/components/schemas/InputSchema'
         input_width:
           type: integer
           minimum: 0
@@ -1022,18 +1074,49 @@ components:
             type: string
             format: uri
           description: Filename to signed PUT URL, valid for ten minutes. Send raw bytes without the API key.
+    InputSchema:
+      type: object
+      required: [fields]
+      additionalProperties: false
+      properties:
+        fields:
+          type: array
+          minItems: 1
+          maxItems: 128
+          description: Ordered features. Fields with a default may be omitted.
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, type, example]
+            properties:
+              name: {type: string, pattern: '^[A-Za-z][A-Za-z0-9_]{0,63}$'}
+              type: {enum: [number, integer, boolean, string, text, image]}
+              description: {type: string, maxLength: 512}
+              minimum: {type: number}
+              maximum: {type: number}
+              max_length: {type: integer, minimum: 1, maximum: 60000}
+              enum:
+                type: array
+                minItems: 1
+                maxItems: 128
+                uniqueItems: true
+                items: {type: string, minLength: 1}
+              default: {type: [number, boolean, string]}
+              example: {type: [number, boolean, string]}
     Prediction:
       type: object
       required:
       - inputs
       properties:
         inputs:
-          type: array
-          items:
-            type: number
-            format: float
-          minItems: 1
-          maxItems: 4096
+          oneOf:
+          - type: array
+            items: {type: number, format: float}
+            minItems: 1
+            maxItems: 4096
+          - type: object
+            maxProperties: 128
+            additionalProperties: {type: [number, boolean, string]}
       additionalProperties: false
       example:
         inputs:
@@ -1059,10 +1142,13 @@ components:
             enum:
             - completed
           result:
-            description: Model-specific numeric output.
+            description: Model-specific prediction.
             oneOf:
             - type: number
             - type: array
+            - type: string
+            - type: object
+            - type: boolean
       - type: object
         required:
         - status

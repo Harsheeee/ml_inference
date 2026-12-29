@@ -83,6 +83,7 @@ func routes(b *broker.Broker, bridge *leases.Bridge) (http.Handler, http.Handler
 	public := http.NewServeMux()
 	store.RegisterAnalytics(public)
 	public.HandleFunc("GET /v1/models", store.List)
+	public.HandleFunc("GET /v1/models/{owner}/{slug}/schema", store.Schema)
 	public.HandleFunc("POST /v1/models", store.Create)
 	public.HandleFunc("POST /v1/models/{id}/finalize", store.Finalize)
 	public.Handle("/", api.Handler(b))

@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"ml-inference/internal/broker"
+	"ml-inference/internal/contract"
 	"ml-inference/internal/registry"
 )
 
@@ -39,14 +41,14 @@ func Handlers(b *broker.Broker, public http.Handler) (http.Handler, http.Handler
 			return
 		}
 		defer ch.Close()
-		for _, name := range []string{"gpu.small", "gpu.t4", "cpu.remote", "inference.dlq"} {
+		for _, name := range append(slices.Clone(contract.LocalQueues), "gpu.t4", "cpu.remote", "inference.dlq") {
 			q, err := ch.QueueInspect(name)
 			if err != nil {
 				fail()
 				return
 			}
 			queue.WithLabelValues(name).Set(float64(q.Messages))
-			if name == "gpu.small" {
+			if slices.Contains(contract.LocalQueues, name) {
 				workers.WithLabelValues(name).Set(float64(q.Consumers))
 			}
 		}
@@ -78,7 +80,7 @@ func Handlers(b *broker.Broker, public http.Handler) (http.Handler, http.Handler
 			return
 		}
 		workers.WithLabelValues("gpu.t4").Set(float64(len(ids)))
-		for _, id := range append(ids, "local") {
+		for _, id := range append(ids, "local", "gpu.small.pytorch", "gpu.small.transformers") {
 			key := "worker:" + id
 			raw, err := b.Cache.Get(ctx, key).Bytes()
 			if err != nil {

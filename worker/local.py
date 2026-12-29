@@ -10,6 +10,14 @@ from dotenv import load_dotenv
 from worker.engine import Engine
 
 
+def worker_id(job):
+    tier = job.get("tier", "gpu.small")
+    framework = job.get("framework", "onnx")
+    if framework == "onnx":
+        return "local" if tier == "gpu.small" else tier
+    return f"{tier}.{framework}"
+
+
 def store_result(pipe, job, result=None, failed=False):
     job_id = job["job_id"]
     status = "failed" if failed else "completed"
@@ -25,7 +33,7 @@ def store_result(pipe, job, result=None, failed=False):
         pipe.rpush("metrics", json.dumps({
             "id": job_id, "version": job["version_id"], "user_id": job["user_id"],
             "created": job["created_ms"], "finished": int(time.time()*1000),
-            "worker": "local", "status": status,
+            "worker": worker_id(job), "status": status,
         }))
 
 
@@ -62,6 +70,13 @@ def process_batch(channel, deliveries, cache, engine):
             continue
         seen.add(job_id)
         inputs = job.get("inputs")
+        if job.get("input_kind") in ("text", "image") and job.get("version_id"):
+            payload = job.get("payload")
+            if not isinstance(payload, str) or not 1 <= len(payload) <= 60000:
+                reject(channel, method.delivery_tag, cache, job)
+                continue
+            groups[job["version_id"], job["input_kind"]].append((method.delivery_tag, job))
+            continue
         if (not isinstance(inputs, list) or not 1 <= len(inputs) <= 4096
                 or any(type(x) not in (int, float) or not abs(x) <= 3.4028235e38 for x in inputs)
                 or (job.get("model") not in ("demo/mean", "demo/local-double", "demo/digits") and not job.get("version_id"))):
@@ -84,7 +99,7 @@ def process_batch(channel, deliveries, cache, engine):
                     continue
                 job["attempt"] = job.get("attempt", 0) + 1
                 cache.set("job:" + job["job_id"], '{"status":"queued"}', ex=86400)
-                channel.basic_publish("inference.exchange", "infer.gpu.small", json.dumps(job),
+                channel.basic_publish("inference.exchange", "infer." + engine.queue, json.dumps(job),
                                       pika.BasicProperties(delivery_mode=2, priority=job["attempt"]),
                                       mandatory=True)
                 channel.basic_ack(delivery_tag=tag)
@@ -106,9 +121,29 @@ def main():
         raise ValueError("BATCH_WINDOW_MS must be 1-100")
     if not 1 <= size <= 8:
         raise ValueError("MAX_BATCH must be 1-8")
+    framework = os.getenv("WORKER_FRAMEWORK", "onnx")
+    tier = os.getenv("WORKER_TIER", "gpu.small" if framework == "onnx" else "cpu.local")
+    if tier not in ("cpu.local", "gpu.small"):
+        raise ValueError("unsupported local tier")
     engine = Engine("http://127.0.0.1:8000", {
         "X-Worker-Secret": os.environ["WORKER_SECRET"], "X-Worker-ID": "local",
-    }, cpu=os.getenv("WORKER_CPU") == "1")
+    }, cpu=tier == "cpu.local" or os.getenv("WORKER_CPU") == "1")
+    if framework != "onnx":
+        from worker.backends import LOADERS
+        from importlib import import_module
+        if framework not in LOADERS or (tier == "gpu.small" and framework not in ("pytorch", "transformers")):
+            raise ValueError("unsupported local runtime")
+        for package in {"sklearn": ["skops.io"], "xgboost": ["xgboost"],
+                        "pytorch": ["torch", "safetensors.torch"],
+                        "transformers": ["torch", "safetensors.torch", "transformers", "PIL"],
+                        "llamacpp": ["llama_cpp"]}[framework]:
+            import_module(package)
+        if tier == "gpu.small" and (engine.cpu or not import_module("torch").cuda.is_available()):
+            raise ValueError("CUDA required for GPU runtime")
+    engine.queue = tier if framework == "onnx" else tier + "." + framework
+    if framework == "llamacpp":
+        size = 1
+    print("Consuming", engine.queue, flush=True)
     import pika
     import redis
 
@@ -135,11 +170,12 @@ def consume(engine, size, window_ms, stop=None):
         batch = []
         heartbeat = 0
         deadline = 0
-        for method, _, body in channel.consume("gpu.small", inactivity_timeout=min(.005, window_ms / 1000)):
+        for method, _, body in channel.consume(engine.queue, inactivity_timeout=min(.005, window_ms / 1000)):
             if stop is not None and stop.is_set():
                 break
             if time.monotonic() >= heartbeat:
-                cache.set("worker:local", json.dumps(engine.stats()), ex=30)
+                cache.set("worker:" + ("local" if engine.queue == "gpu.small" else engine.queue),
+                          json.dumps(engine.stats()), ex=30)
                 heartbeat = time.monotonic() + 10
             if method:
                 if not batch:

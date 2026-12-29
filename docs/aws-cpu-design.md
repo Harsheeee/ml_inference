@@ -4,7 +4,13 @@
 
 ## Verified deployment
 
-On 28 December 2026, a single On-Demand `t3.small` in `ap-south-1` enrolled over HTTPS and completed `demo/cpu-double` with R2 disabled. Input `[3,-7,0.5]` produced `[6,-14,1]`. Cleanup found no remaining project instances or volumes, removed the schedule and destroyed the Terraform resources. This check covered correctness and cleanup. AWS throughput, latency percentiles and final billed cost remain unmeasured.
+On 28 December 2026, a single On-Demand `t3.small` in `ap-south-1` enrolled over HTTPS and completed `demo/cpu-double` with R2 disabled. Input `[3,-7,0.5]` produced `[6,-14,1]`. Cleanup found no remaining project instances or volumes, removed the schedule and destroyed the Terraform resources. This check covered correctness and cleanup. End-to-end AWS API performance and final billed cost remain unmeasured.
+
+On 29 December, two separate tests measured the [ONNX engine on EC2](../benchmarks/aws_cpu_engine.md) and verified [six runtimes using R2](../benchmarks/aws_r2_smoke.md). The latter used an isolated replay environment. Keep `cpu.remote` registrations on ONNX.
+
+### If the temporary tunnel fails
+
+If the temporary hostname returns `NXDOMAIN`, the controller cannot verify the relay. Check name resolution and the HTTPS readiness probe before launching. The December API benchmark encountered repeated DNS failures. A successful direct EC2 replay does not test this network path. If a launch fails after submission, check for queued work and follow the cleanup steps below.
 
 ## Scope and cost decisions
 
@@ -50,7 +56,7 @@ python3.12 -m venv /tmp/inference-cpu
 TEST_CPU_PYTHON=/tmp/inference-cpu/bin/python .venv/bin/python tests/run.py
 ```
 
-Install the regular test dependencies first as described in the [README](../README.md#try-the-tests-without-cloud-credentials). For an existing database, apply [006_remote_cpu.sql](../db/006_remote_cpu.sql) once and rebuild the API. New installations run this migration during provisioning.
+Install the regular test dependencies first as described in the [README](../README.md#try-the-tests-without-cloud-credentials). Existing installations need [migration 007](../db/007_model_inputs.sql) before restarting the API, including installations with migration 006. It retains the remote CPU tier and adds versioned input schemas. New installations use `provision.py`. EC2 serves ONNX only. Test enrollment offline with `.venv/bin/python -m unittest -v worker.test_enroll`.
 
 ### 2. Prepare a named profile and infrastructure
 

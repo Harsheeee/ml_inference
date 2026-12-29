@@ -1,8 +1,17 @@
 # Distributed ML Inference
 
-Serve ONNX models through a Go API with a local GPU worker and an optional, temporary AWS EC2 CPU worker. Clients can wait for a result or poll by job ID. Model owners can query usage, latency percentiles and failures by version.
+Serve ONNX, scikit-learn, XGBoost, PyTorch, Transformers and GGUF models through a Go API. Local workers run on CPU or CUDA. Optional EC2 CPU workers serve ONNX. Clients can wait for a result or poll by job ID. Model owners can query usage, latency percentiles and failures by version.
 
 [Architecture](docs/architecture.md) · [Setup](#setup) · [API guide](docs/API.md) · [OpenAPI](docs/openapi.yaml) · [AWS operator guide](docs/aws-cpu-design.md) · [Tests](#full-isolated-test-suite)
+
+## Discover the request format
+
+Model owners can define named fields with types, descriptions, limits, defaults and examples per version. Put units in the field description. Callers can fetch an example before submitting a prediction. See the [runtime and input guide](docs/model-inputs.md) for a complete registration and worker setup. Apply [migration 007](db/007_model_inputs.sql) to existing databases before starting this API.
+
+```bash
+curl -fsS -H "Authorization: Bearer $API_KEY" \
+  http://127.0.0.1:8000/v1/models/demo/local-double/schema | jq .example
+```
 
 ## Architecture
 
@@ -28,10 +37,20 @@ The model selects one queue. Jobs stay on that queue during retries. The API nev
 | Queue | Worker | Built-in model |
 | --- | --- | --- |
 | `gpu.small` | Local CUDA worker or local CPU test mode | `demo/local-double` |
+| `cpu.local` or `cpu.local.<framework>` | Local CPU worker | Registered models |
+| `gpu.small.<framework>` | Local PyTorch or Transformers worker | Registered models |
 | `cpu.remote` | EC2 CPU worker or loopback test worker | `demo/cpu-double` |
 | `gpu.t4` | Legacy remote GPU integration, optional | `demo/remote-double` |
 
-**Verified on EC2** — One Mumbai `t3.small` returned `[6,-14,1]` for `[3,-7,0.5]` with R2 disabled. Cleanup confirmed zero remaining project instances and volumes. The [throughput results](#local-comparison-and-recovery-results) below were measured locally.
+## Verification results
+
+| Test | Observed result | Scope |
+| --- | --- | --- |
+| [AWS and R2 functional test](benchmarks/aws_r2_smoke.md) | 28 correct predictions, seven invalid requests rejected, 12 files verified | Local API and separate EC2 replay across six runtimes |
+| [EC2 CPU benchmark](benchmarks/aws_cpu_engine.md) | 148,052 samples/s and 24.62 µs p95 per batch at batch size 8 | In-memory ONNX addition on a `t3.small`, excluding HTTP and queue time |
+| [Remote worker smoke test](docs/aws-cpu-design.md#verified-deployment) | `[3,-7,0.5]` returned `[6,-14,1]` | ONNX over the HTTPS relay with R2 disabled |
+
+The standard EC2 worker serves ONNX only. The multi-framework replay used a temporary CPU environment and signed R2 URLs. End-to-end AWS API latency remains unmeasured. See [local comparison and recovery results](#local-comparison-and-recovery-results) for local API measurements.
 
 ## Try the tests without cloud credentials
 
@@ -43,14 +62,16 @@ python3.12 -m venv .venv
 .venv/bin/python tests/run.py
 ```
 
+The default suite skips optional runtimes that are missing. See [testing](docs/testing.md) to exercise all six frameworks and the CUDA fixture.
+
 ## Setup
 
-Use Go 1.25+, Python 3.12, Docker Compose and an NVIDIA driver compatible with the installed CUDA libraries. Run from the repository root.
+Use Go 1.25+, Python 3.12 and Docker Compose. The commands below start a CPU worker. For ONNX on CUDA, install `requirements-cuda.txt` instead of `requirements.txt` and set `WORKER_CPU=0` with a compatible NVIDIA driver.
 
 ```bash
 python3.12 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements-cuda.txt
+python -m pip install -r requirements.txt
 go mod download
 # Only on first setup, if .env is absent
 python init_env.py
@@ -67,7 +88,7 @@ go run ./cmd/api
 
 Provisioning creates the schema in an empty public database and registers the SHA-256 digest of `API_KEY`. Run it once per account. For another account, generate a random token in a separate variable in .env and use `python provision.py --email alice@example.org --key-name ALICE_KEY --rpm 60`. Provisioning an existing key updates its rate. Cached key status can take five minutes to refresh.
 
-In another terminal, start the local worker with `.venv/bin/python -m worker.local`. In a third terminal run `.venv/bin/python smoke.py` to verify the built-in arithmetic demo. Stop processes with Ctrl+C and use `docker compose down` to retain data volumes. The management UI is at http://127.0.0.1:15672.
+In another terminal, start the demo worker with `WORKER_CPU=1 .venv/bin/python -m worker.local`. This uses the default `gpu.small` queue in CPU test mode. For registered models on `cpu.local`, follow the [worker setup](docs/model-inputs.md#start-local-workers). In a third terminal run `.venv/bin/python smoke.py` to verify the built-in arithmetic demo. Stop processes with Ctrl+C and use `docker compose down` to retain data volumes. The management UI is at http://127.0.0.1:15672.
 
 ## Self-service accounts
 
@@ -114,10 +135,11 @@ Use a bearer access token or API key on all model and job routes.
 
 | Request | Behavior |
 | --- | --- |
-| POST /v1/models | Accept slug, framework, hardware_tier, filenames, task_type, vram_mb_estimate, input_width and is_public. Return a version ID and 10-minute PUT URLs. |
+| POST /v1/models | Accept slug, framework, hardware_tier, filenames, task_type, vram_mb_estimate, input_schema, input_width and is_public. Return a version ID and 10-minute PUT URLs. |
 | POST /v1/models/{id}/finalize | Check uploaded files, copy them to the version prefix, mark ready and invalidate cached routing. |
 | GET /v1/models | List up to 100 visible ready models. Pass the last slug as the after query parameter for another page. |
-| POST /v1/models/{owner}/{slug}/predict | Submit 1–4096 numbers as inputs. Return HTTP 202 and a job ID. Add ?sync=true to wait up to 15 seconds. |
+| GET /v1/models/{owner}/{slug}/schema | Return the visible version, required fields and example payload. |
+| POST /v1/models/{owner}/{slug}/predict | Submit named inputs or a numeric array matching the schema. Return HTTP 202 and a job ID. Add ?sync=true to wait up to 15 seconds. |
 | GET /v1/jobs/{id} | Poll with an API key belonging to the submitting user. Results expire after five minutes. |
 
 ```bash
@@ -168,7 +190,7 @@ Send a [CPU prediction](docs/API.md#try-the-remote-cpu-queue) in another termina
 
 ### Run a short EC2 session
 
-Follow the [AWS operator guide](docs/aws-cpu-design.md) for prerequisites, Terraform setup, launch and cleanup. Existing databases need [migration 006](db/006_remote_cpu.sql). To preview the worker bundle offline, run the following commands.
+Follow the [AWS operator guide](docs/aws-cpu-design.md) for prerequisites, Terraform setup, launch and cleanup. Migration 007 includes the remote CPU tier. To preview the worker bundle offline, run the following commands.
 
 ```bash
 .venv/bin/python -m pip install -r requirements-aws.txt
@@ -232,7 +254,7 @@ Run from the repository root with Docker running. No application credentials are
 
 The runner creates disposable Postgres, Redis and RabbitMQ containers on random loopback ports. It runs the migrations, Go tests with race detection, vet, Python unit and integration tests, and offline benchmark checks. The S3 fixture runs on loopback. The CPU integration test uses a local TLS relay. Tests use no cloud compute, live R2 requests or load benchmarks. The runner prints statement coverage and removes its containers on exit. Python coverage includes application and operator modules and excludes benchmarks and tests.
 
-For a CUDA-capable installation with requirements-cuda.txt installed, use `TEST_CUDA=1 .venv/bin/python tests/run.py` to include the hardware inference check. The default run uses CPU inference and skips that check. CI uses the default run.
+For a CUDA-capable installation with requirements-cuda.txt installed, use `TEST_CUDA=1 .venv/bin/python tests/run.py` to include the hardware inference check. The default run skips that check. CI runs the isolated suite and a separate CPU adapter step. See [test commands and coverage](docs/testing.md) for optional packages, GGUF and targeted checks.
 
 ### Individual checks against development services
 
@@ -308,7 +330,7 @@ The [default report](benchmarks/r2_results.json) includes direct reads, single-i
 
 ## Operating limits
 
-- Run one control plane and use trusted uploaders and workers. The permanent worker secret grants access to all ready model downloads. The EC2 relay limits downloads to assigned versions. ONNX sessions run on the host without isolation.
-- Use a self-contained model.onnx with one dynamic-batch float32 matrix input and a numeric first output with the same batch dimension. The worker consumes only model.onnx. Sidecar files are stored. The disk cache defaults to ~/.cache/ml-inference and prunes old UUID-named ONNX files on insertion according to MODEL_CACHE_MB (4096 by default). Allow additional space for one temporary download.
+- Run one control plane and use trusted uploaders and workers. The permanent worker secret grants access to all ready model downloads. The EC2 relay limits downloads to assigned versions. All runtimes execute in their worker process without a per-model sandbox.
+- Match the [file manifest](docs/model-inputs.md#supported-model-files) to the runtime. ONNX reads only `model.onnx`. Other adapters load their required files together. The disk cache at `~/.cache/ml-inference` evicts older version files and bundles under `MODEL_CACHE_MB` (4096 by default). Leave space for a complete staged download.
 - GPU eviction uses device 0 memory and model estimates with an 80% target. This is a soft limit. Size models to fit the device and finish remote downloads plus inference within a lease.
 - RabbitMQ delivery is at least once. A crash between publishing and acknowledgment can duplicate work. The API reconnects on demand and the local worker retries after three seconds. The local worker suppresses completed redeliveries for 24 hours. Use one local consumer. Clean up abandoned staging uploads in R2.

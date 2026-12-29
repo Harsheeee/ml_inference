@@ -1,6 +1,6 @@
 # Inference API guide
 
-Send numbers to a model, retrieve a prediction, or publish your own ONNX model. This guide covers the public API. The worker relay and monitoring service use separate interfaces.
+Discover a model’s inputs, retrieve a prediction or publish your own model. This guide covers the public API. The worker relay and monitoring service use separate interfaces.
 
 [Sign up](#accounts-and-sign-in) · [First prediction](#first-prediction) · [Endpoints](#endpoints) · [Python client](#python-client) · [Publish a model](#publish-a-model) · [Analytics](#owner-analytics) · [Errors](#errors-and-retries)
 
@@ -130,6 +130,7 @@ All paths below start at `/v1`. Every model and job request requires `Authorizat
 | Method | Path | Success |
 | --- | --- | --- |
 | GET | `/models` | 200 · Latest visible ready versions |
+| GET | `/models/{owner}/{slug}/schema` | 200 · Current input format and example request |
 | POST | `/models/{owner}/{slug}/predict` | 202 · Accepted, or 200 · Result available |
 | GET | `/jobs/{job_id}` | 200 · Current job state |
 | POST | `/models` | 201 · New version and upload URLs |
@@ -161,9 +162,20 @@ Built-in demos are callable directly and are omitted from the list.
 | `demo/remote-double` | `[1,3]` → `[2,6]` | Online T4 worker |
 | `demo/digits` | 64 normalized pixel values → classifier output | Local worker and [prepared fixture](../README.md#sustained-cuda-stress-test) |
 
+### Discover the request format
+
+Fetch the input format first. The schema endpoint enforces the same visibility as prediction and makes no R2 requests.
+
+```bash
+model="$BASE_URL/models/demo/local-double"
+schema=$(api "$model/schema")
+jq . <<<"$schema"
+api "$model/predict?sync=true" -d "$(jq -c .example <<<"$schema")"
+```
+
 ### Submit and track a prediction
 
-Send one flat array of 1–4,096 finite float32-compatible numbers. Match the model's fixed width if configured. Ask the publisher for feature order, preprocessing and output meaning. Requests are limited to 64 KiB. Extra fields and nested input arrays are rejected. The API selects the latest ready version.
+For [named inputs](model-inputs.md), supply exactly the declared fields under `inputs` in any order. Fields with defaults may be omitted. Without a schema, send one flat array of 1–4,096 finite float32-compatible numbers matching the configured width. Requests are limited to 64 KiB. The API selects the latest ready version.
 
 ```bash
 job=$(api "$BASE_URL/models/demo/mean/predict" -d '{"inputs":[1,2,3]}' | jq -er '.job_id')
@@ -228,7 +240,7 @@ with requests.Session() as client:
 
 ## Publish a model
 
-Publishing requires operator-enabled R2 storage and consumes storage operations. Only use trusted models. Prepare a self-contained `model.onnx` with one float32 matrix input shaped `[batch, features]` and a numeric first output with the same dynamic batch dimension. Workers load only `model.onnx`. Finalization checks uploaded files, so run a prediction to confirm compatibility.
+Publishing requires operator-enabled R2 storage and consumes storage operations. Only use trusted models. For ONNX, prepare a self-contained `model.onnx` with one float32 matrix input shaped `[batch, features]` and a numeric first output with the same dynamic batch dimension. See [supported model files](model-inputs.md#supported-model-files) for each runtime. Finalization checks uploaded files, so run a prediction to confirm compatibility.
 
 ### 1. Create a version
 
@@ -247,15 +259,16 @@ version=$(api "$BASE_URL/models" -d '{
 }')
 ```
 
-The 201 response contains a version UUID in `id`, an integer `version` and an `uploads` object mapping each filename to a signed PUT URL. Keep these URLs private. The registration body has an 8 KiB limit.
+The 201 response contains a version UUID in `id`, an integer `version` and an `uploads` object mapping each filename to a signed PUT URL. Keep these URLs private. The registration body has a 64 KiB limit.
 
 | Field | Rules |
 | --- | --- |
 | `slug` | Required. Two slash-separated parts, each 1–63 lowercase letters, digits or hyphens. Start each part with a letter or digit. Built-in names are reserved. |
-| `framework` | Required. Use `onnx`. |
-| `hardware_tier` | Required. Use `gpu.small` for local GPU, `cpu.remote` for remote CPU or `gpu.t4` for remote GPU. |
-| `filenames` | Required. Include `model.onnx`. Up to 16 unique names of 1–96 ASCII characters. Start with a letter or digit, then use letters, digits, dots, underscores or hyphens. |
+| `framework` | Required. Choose `onnx`, `sklearn`, `xgboost`, `pytorch`, `transformers` or `llamacpp`. |
+| `hardware_tier` | Required. Use `cpu.local` for local CPU, `gpu.small` for local GPU, `cpu.remote` for remote CPU or `gpu.t4` for remote GPU. |
+| `filenames` | Required. Include the files for the selected framework. Up to 16 unique names of 1–96 ASCII characters. Start with a letter or digit, then use letters, digits, dots, underscores or hyphens. |
 | `task_type` | Optional string describing the task. Defaults to an empty string. |
+| `input_schema` | Ordered [fields with examples](model-inputs.md). Required for Transformers and llama.cpp. |
 | `input_width` | Optional. Default 0 allows variable widths. Values 1–4,096 enforce an exact length. |
 | `vram_mb_estimate` | Optional. Estimated GPU memory in MB, 0–16,384. Defaults to 0. |
 | `is_public` | Optional. Defaults to false. True allows other authenticated accounts to predict. |
@@ -280,6 +293,16 @@ api "$BASE_URL/models/alice/double/predict?sync=true" -d '{"inputs":[1,3]}'
 ```
 
 Finalization takes no body and returns `{"status":"ready"}`. Only the owner can finalize an uploading version. If a request times out, check the model list before repeating it.
+
+### Fix an invalid prediction
+
+For the [delivery example](model-inputs.md#publish-named-inputs), sending a zero package count returns HTTP 400.
+
+```json
+{"error":"invalid inputs: inputs.packages must be >= 1","schema":"/v1/models/alice/delivery/schema"}
+```
+
+Fetch the schema path from the server root, correct the field and resubmit. The path already includes `/v1`. The server also rejects duplicate keys in the prediction body, including equivalent escaped names. Malformed requests may return plain text. Validation failures produce no job ID. A private model returns 404 to other accounts.
 
 ## Owner analytics
 

@@ -1,0 +1,7 @@
+# Optional local CPU backends. Install the appropriate PyTorch wheel first.
+skops>=0.16,<0.17
+xgboost-cpu>=3.0,<4
+safetensors>=0.6,<1
+torch>=2.6,<3
+transformers>=4.57,<5
+pillow>=11,<14

@@ -99,6 +99,8 @@ func TestPublicFailuresAndLimits(t *testing.T) {
 		err                      error
 		code                     int
 	}{
+		{"duplicate inputs", "POST", predict, `{"inputs":[1],"inputs":[2]}`, nil, 400},
+		{"duplicate names", "POST", predict, `{"inputs":{"a":1,"\u0061":2}}`, nil, 400},
 		{"oversized", "POST", predict, strings.Repeat(" ", 65536) + body, nil, 400},
 		{"float overflow", "POST", predict, `{"inputs":[1e100]}`, nil, 400},
 		{"unknown field", "POST", predict, `{"inputs":[1],"user_id":"other"}`, nil, 400},

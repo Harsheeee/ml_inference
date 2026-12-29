@@ -1,0 +1,43 @@
+{
+  "first_ms": 104.283,
+  "onnxruntime": "1.22.1",
+  "python": "3.12.3",
+  "runs": [
+    {
+      "batch": 1,
+      "batches": 343860,
+      "wrong_batches": 0,
+      "seconds": 15.0063,
+      "samples_s": 22914.4,
+      "p50_us": 15.328,
+      "p95_us": 21.011,
+      "p99_us": 29.407,
+      "p100_us": 58541.666
+    },
+    {
+      "batch": 4,
+      "batches": 321418,
+      "wrong_batches": 0,
+      "seconds": 15.0145,
+      "samples_s": 85628.53,
+      "p50_us": 16.842,
+      "p95_us": 18.642,
+      "p99_us": 28.757,
+      "p100_us": 52341.726
+    },
+    {
+      "batch": 8,
+      "batches": 277632,
+      "wrong_batches": 0,
+      "seconds": 15.0019,
+      "samples_s": 148051.82,
+      "p50_us": 18.941,
+      "p95_us": 24.62,
+      "p99_us": 32.767,
+      "p100_us": 54347.936
+    }
+  ],
+  "region": "ap-south-1",
+  "instance": "t3.small",
+  "model": "demo/cpu-double"
+}

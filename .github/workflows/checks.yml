@@ -35,6 +35,14 @@ jobs:
           TEST_CPU_PYTHON="$RUNNER_TEMP/inference-cpu/bin/python" .venv/bin/python tests/run.py
           .venv/bin/python -m worker.notebook
           git diff --exit-code remote_worker.ipynb
+      - name: Exercise local CPU runtime adapters with synthetic models
+        env:
+          HF_HUB_OFFLINE: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          .venv/bin/python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          .venv/bin/python -m pip install -r requirements-backends.txt
+          .venv/bin/python -m unittest -v worker.test_backends
       - name: Validate Compose and build the API
         run: |
           .venv/bin/python init_env.py

@@ -1,6 +1,6 @@
 # How a prediction travels through the system
 
-The laptop runs the control plane. It owns admission, scheduling, credentials and job state. Workers execute ONNX models. Only the optional EC2 worker moves to AWS, so the laptop and its connection must stay online throughout a cloud session.
+The laptop runs the control plane. It owns admission, scheduling, credentials and job state. Workers run the framework selected by the model owner. Only the optional EC2 worker moves to AWS, so the laptop and its connection must stay online throughout a cloud session.
 
 ## From request to result
 
@@ -31,6 +31,16 @@ sequenceDiagram
 3. **Admit.** The [broker](../internal/broker) checks rate limits and queue pressure. When online admission is enabled, it also requires a consumer or heartbeat on the selected tier. A rejected request can return 429 with `Retry-After`.
 4. **Execute.** The Python [engine](../worker/engine.py) groups compatible inputs, runs inference and separates the outputs by job. The local worker consumes AMQP directly. Remote workers initiate outbound HTTPS requests to the relay.
 5. **Return.** The submitting account can poll the job ID. With `?sync=true`, Redis notifications wake a waiting HTTP request. If the result takes longer than 15 seconds, keep the ID from the 202 response and poll. Terminal results expire after five minutes.
+
+## Input validation and runtime routing
+
+The [input contract](../internal/contract/schema.go) belongs to a version. Both prediction and `GET /v1/models/{owner}/{slug}/schema` resolve the latest visible ready version. Defaults and type checks run before publishing. The API converts named features to training order and retains text or encoded images as a single payload. Queued jobs carry the resolved version and framework, so a later release cannot change their interpretation.
+
+The [broker](../internal/broker/broker.go) uses `infer.<tier>` for ONNX and `infer.<tier>.<framework>` for other runtimes. Each local worker consumes one compatible queue. For example, a scikit-learn worker subscribes to `cpu.local.sklearn`. Workers cache a complete bundle by version UUID after all required downloads succeed. The [adapters](../worker/backends.py) load only the selected runtime. Remote workers retain their existing ONNX bundle. See [model inputs](model-inputs.md) for setup and supported files.
+
+## Batch compatibility
+
+Local workers group requests by version and feature count or payload type. Before loading a session, the engine checks that model name, version, framework, input kind and feature count agree across the batch. This prevents a mixed batch from running on the first model or triggering an unnecessary artifact fetch. A local retry uses the same framework queue. The [test guide](testing.md) covers these checks.
 
 ## State and recovery
 

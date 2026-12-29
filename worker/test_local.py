@@ -19,6 +19,21 @@ class LocalTest(unittest.TestCase):
         process_batch(self.channel, [(self.delivery, json.dumps(self.job).encode())],
                       self.cache, self.engine)
 
+    def test_framework_delivery_and_retry(self):
+        self.engine.queue = "cpu.local.transformers"
+        self.job.update(version_id="v1", user_id="owner", created_ms=123, inputs=[],
+                        payload="hello", input_kind="text", framework="transformers", tier="cpu.local")
+        self.engine.run = Mock(side_effect=[ValueError(), [{"label": "ok", "score": 0.9}]])
+        self.run_job()
+        args = self.channel.basic_publish.call_args.args
+        self.assertEqual(args[1], "infer.cpu.local.transformers")
+        self.job = json.loads(args[2])
+        self.assertEqual(self.job["attempt"], 1)
+        self.run_job()
+        result = json.loads(self.pipe.publish.call_args.args[1])
+        self.assertEqual(result["result"]["label"], "ok")
+        self.assertEqual(json.loads(self.pipe.rpush.call_args.args[1])["worker"], self.engine.queue)
+
     def test_completed_redelivery(self):
         self.cache.exists.return_value = 1
         self.engine.run = Mock()

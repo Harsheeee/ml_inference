@@ -1,0 +1,102 @@
+{
+  "date": "2026-12-29",
+  "region": "ap-south-1",
+  "instance": "c7i-flex.large",
+  "launch_through_termination_seconds": 107.3,
+  "r2_reserved": {
+    "A": 30,
+    "B": 80
+  },
+  "r2_keys_confirmed_absent": 25,
+  "method": "Synthetic functional smoke test. Local API with disposable PostgreSQL, Redis and RabbitMQ, real R2 storage. Replayed normalized jobs on temporary EC2 CPU using signed R2 links. One Engine.run measurement per state, in order, shared process. First includes downloads, library imports and initialization. No public tunnel or remote worker enrollment.",
+  "cases": [
+    {
+      "case": "ONNX double",
+      "artifact_bytes": 96,
+      "files_sha256_verified": 1,
+      "api_predictions_passed": 2,
+      "invalid_request_rejected": true,
+      "ec2_predictions_passed": 2,
+      "first_ms": 1067.58,
+      "cached_ms": 0.049,
+      "expected": [
+        2,
+        4
+      ]
+    },
+    {
+      "case": "scikit-learn regression",
+      "artifact_bytes": 5671,
+      "files_sha256_verified": 1,
+      "api_predictions_passed": 2,
+      "invalid_request_rejected": true,
+      "ec2_predictions_passed": 2,
+      "first_ms": 6296.53,
+      "cached_ms": 0.141,
+      "expected": 2.999999761581421
+    },
+    {
+      "case": "XGBoost",
+      "artifact_bytes": 2350,
+      "files_sha256_verified": 1,
+      "api_predictions_passed": 2,
+      "invalid_request_rejected": true,
+      "ec2_predictions_passed": 2,
+      "first_ms": 1091.29,
+      "cached_ms": 0.139,
+      "expected": 6.428333282470703
+    },
+    {
+      "case": "PyTorch linear",
+      "artifact_bytes": 165,
+      "files_sha256_verified": 2,
+      "api_predictions_passed": 2,
+      "invalid_request_rejected": true,
+      "ec2_predictions_passed": 2,
+      "first_ms": 1290.1,
+      "cached_ms": 0.046,
+      "expected": [
+        5.0
+      ]
+    },
+    {
+      "case": "DistilBERT text",
+      "artifact_bytes": 22583,
+      "files_sha256_verified": 3,
+      "api_predictions_passed": 2,
+      "invalid_request_rejected": true,
+      "ec2_predictions_passed": 2,
+      "first_ms": 6710.95,
+      "cached_ms": 0.602,
+      "expected": {
+        "label": "LABEL_1",
+        "score": 0.5011922121047974
+      }
+    },
+    {
+      "case": "ViT image",
+      "artifact_bytes": 12200,
+      "files_sha256_verified": 3,
+      "api_predictions_passed": 2,
+      "invalid_request_rejected": true,
+      "ec2_predictions_passed": 2,
+      "first_ms": 455.7,
+      "cached_ms": 1.089,
+      "expected": {
+        "label": "LABEL_0",
+        "score": 0.5034173130989075
+      }
+    },
+    {
+      "case": "llama.cpp GGUF",
+      "artifact_bytes": 102944,
+      "files_sha256_verified": 1,
+      "api_predictions_passed": 2,
+      "invalid_request_rejected": true,
+      "ec2_predictions_passed": 2,
+      "first_ms": 262.29,
+      "cached_ms": 13.612,
+      "expected": "128 x characters"
+    }
+  ]
+}
