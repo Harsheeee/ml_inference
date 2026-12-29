@@ -1,0 +1,1268 @@
+{
+  "item": [
+    {
+      "name": "Authentication",
+      "description": "",
+      "item": [
+        {
+          "id": "261f9537-eac1-4c4f-9352-dd1aad048245",
+          "name": "Request email verification",
+          "request": {
+            "name": "Request email verification",
+            "description": {
+              "content": "Submit an email and password. Use the emailed code with the same password to verify the account.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "auth",
+                "register"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "method": "POST",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "headerFamily": "json",
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [],
+          "protocolProfileBehavior": {
+            "disableBodyPruning": true
+          }
+        },
+        {
+          "id": "6d466dd0-8b05-4d3f-96c9-d9e25f6b4583",
+          "name": "Confirm emailed OTP and original password",
+          "request": {
+            "name": "Confirm emailed OTP and original password",
+            "description": {
+              "content": "Submit the eight-digit email code and the password used during registration, then log in.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "auth",
+                "verify-email"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "text/plain"
+              }
+            ],
+            "method": "POST",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"otp\": \"{{otp}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "headerFamily": "json",
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [],
+          "protocolProfileBehavior": {
+            "disableBodyPruning": true
+          }
+        },
+        {
+          "id": "21249c2c-e9aa-440e-8bb6-3651ba657b3e",
+          "name": "Start a seven-day session",
+          "request": {
+            "name": "Start a seven-day session",
+            "description": {
+              "content": "Exchange verified credentials for an access token and a refresh token.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "auth",
+                "login"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "method": "POST",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "headerFamily": "json",
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [],
+          "protocolProfileBehavior": {
+            "disableBodyPruning": true
+          }
+        },
+        {
+          "id": "389424e5-8cd1-4bc2-a854-5bca5eda9711",
+          "name": "Replace both tokens within the current session",
+          "request": {
+            "name": "Replace both tokens within the current session",
+            "description": {
+              "content": "Submit the latest refresh token and replace both saved tokens with the response values.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "auth",
+                "refresh"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "method": "POST",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refresh_token\": \"{{refreshToken}}\"\n}",
+              "options": {
+                "raw": {
+                  "headerFamily": "json",
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [],
+          "protocolProfileBehavior": {
+            "disableBodyPruning": true
+          }
+        },
+        {
+          "id": "48b19437-8f31-4611-8362-d82b2f3d5cf0",
+          "name": "End the current session",
+          "request": {
+            "name": "End the current session",
+            "description": {
+              "content": "Authenticate with the access token for the session you want to end.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "auth",
+                "logout"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "text/plain"
+              }
+            ],
+            "method": "POST",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [],
+          "protocolProfileBehavior": {
+            "disableBodyPruning": true
+          }
+        },
+        {
+          "id": "3a2138aa-af94-4e88-b21e-197bf157c6b1",
+          "name": "Request a password reset email",
+          "request": {
+            "name": "Request a password reset email",
+            "description": {
+              "content": "Request a one-time email code. The response does not disclose account existence.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "auth",
+                "forgot-password"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "method": "POST",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\"\n}",
+              "options": {
+                "raw": {
+                  "headerFamily": "json",
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [],
+          "protocolProfileBehavior": {
+            "disableBodyPruning": true
+          }
+        },
+        {
+          "id": "20ccf052-eaad-49d0-9a83-ce8d3eb5e96f",
+          "name": "Set a new password and end all sessions",
+          "request": {
+            "name": "Set a new password and end all sessions",
+            "description": {
+              "content": "Submit the emailed code and a new password. Log in again after the reset.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "auth",
+                "reset-password"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "text/plain"
+              }
+            ],
+            "method": "POST",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"otp\": \"{{otp}}\",\n  \"password\": \"{{newPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "headerFamily": "json",
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [],
+          "protocolProfileBehavior": {
+            "disableBodyPruning": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "Account",
+      "description": "",
+      "item": [
+        {
+          "id": "25d0c44c-efe6-41b7-b123-3670d90224b0",
+          "name": "Read your profile",
+          "request": {
+            "name": "Read your profile",
+            "description": {
+              "content": "Use an access token to retrieve the signed-in account and its shared rate limit.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "users",
+                "me"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [],
+          "protocolProfileBehavior": {
+            "disableBodyPruning": true
+          }
+        },
+        {
+          "id": "a5be4411-6881-4b2d-a570-c1a7bc568d69",
+          "name": "Update your display name",
+          "request": {
+            "name": "Update your display name",
+            "description": {
+              "content": "Send the new display_name using an access token.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "users",
+                "me"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "method": "PATCH",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"display_name\": \"Demo\"\n}",
+              "options": {
+                "raw": {
+                  "headerFamily": "json",
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [],
+          "protocolProfileBehavior": {
+            "disableBodyPruning": true
+          }
+        },
+        {
+          "id": "e5bc8b23-6fcf-41fb-b084-b49eb0a42b13",
+          "name": "List active and revoked keys",
+          "request": {
+            "name": "List active and revoked keys",
+            "description": {
+              "content": "Retrieve key metadata. Existing secrets cannot be recovered.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "api-keys"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [],
+          "protocolProfileBehavior": {
+            "disableBodyPruning": true
+          }
+        },
+        {
+          "id": "5daf0132-6471-498e-b4a9-e8ead587b3c9",
+          "name": "Create a key and reveal its secret once",
+          "request": {
+            "name": "Create a key and reveal its secret once",
+            "description": {
+              "content": "Save the returned api_key immediately. Later requests only return metadata.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "api-keys"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "method": "POST",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"demo-client\"\n}",
+              "options": {
+                "raw": {
+                  "headerFamily": "json",
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [],
+          "protocolProfileBehavior": {
+            "disableBodyPruning": true
+          }
+        },
+        {
+          "id": "479fc82e-e55e-410e-b301-72809846f2c4",
+          "name": "Revoke an active key",
+          "request": {
+            "name": "Revoke an active key",
+            "description": {
+              "content": "Use the key UUID from the account key list to disable that key.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "api-keys",
+                ":id"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": [],
+              "variable": [
+                {
+                  "type": "any",
+                  "value": "{{keyId}}",
+                  "key": "id",
+                  "disabled": false,
+                  "description": {
+                    "content": "(Required) ",
+                    "type": "text/plain"
+                  }
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "text/plain"
+              }
+            ],
+            "method": "DELETE",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [],
+          "protocolProfileBehavior": {
+            "disableBodyPruning": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "Models",
+      "description": "",
+      "item": [
+        {
+          "id": "e7d2c25e-ccf3-4449-9b65-0d02f81a31ee",
+          "name": "List visible ready models in slug order",
+          "request": {
+            "name": "List visible ready models in slug order",
+            "description": {
+              "content": "Retrieve up to 100 models. Use the last slug as the exclusive after cursor.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "models"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": [
+                {
+                  "disabled": true,
+                  "description": {
+                    "content": "Last full slug on previous page, exclusive.",
+                    "type": "text/plain"
+                  },
+                  "key": "after",
+                  "value": "alice/double"
+                }
+              ],
+              "variable": []
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [],
+          "protocolProfileBehavior": {
+            "disableBodyPruning": true
+          }
+        },
+        {
+          "id": "8034a7f5-b48d-4604-965e-957d91ddd819",
+          "name": "Create an uploading version (64 KiB metadata limit)",
+          "request": {
+            "name": "Create an uploading version (64 KiB metadata limit)",
+            "description": {
+              "content": "Declare the framework, compatible tier and artifact names. Upload each file to its signed URL before finalization.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "models"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": [],
+              "variable": []
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "method": "POST",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"slug\": \"alice/double\",\n  \"framework\": \"onnx\",\n  \"hardware_tier\": \"gpu.small\",\n  \"filenames\": [\n    \"model.onnx\"\n  ],\n  \"input_width\": 2\n}",
+              "options": {
+                "raw": {
+                  "headerFamily": "json",
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [],
+          "protocolProfileBehavior": {
+            "disableBodyPruning": true
+          }
+        },
+        {
+          "id": "d6ea34a7-8dbb-4b21-b5f7-9e105bb77ba1",
+          "name": "Finalize your uploaded version",
+          "request": {
+            "name": "Finalize your uploaded version",
+            "description": {
+              "content": "Supply the version UUID after all uploads succeed. Test the ready model with a prediction.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "models",
+                ":version_id",
+                "finalize"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": [],
+              "variable": [
+                {
+                  "type": "any",
+                  "value": "{{version_id}}",
+                  "key": "version_id",
+                  "disabled": false,
+                  "description": {
+                    "content": "(Required) ",
+                    "type": "text/plain"
+                  }
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "method": "POST",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [],
+          "protocolProfileBehavior": {
+            "disableBodyPruning": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "Inference",
+      "description": "",
+      "item": [
+        {
+          "id": "9bbb106a-6abe-48b8-9a5c-6929607d0421",
+          "name": "Discover the latest visible input schema and example prediction",
+          "request": {
+            "name": "Discover the latest visible input schema and example prediction",
+            "description": {
+              "content": "Use the returned example as the prediction body. Named fields with defaults may be omitted.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "models",
+                ":owner",
+                ":slug",
+                "schema"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": [],
+              "variable": [
+                {
+                  "type": "any",
+                  "value": "{{owner}}",
+                  "key": "owner",
+                  "disabled": false,
+                  "description": {
+                    "content": "(Required) ",
+                    "type": "text/plain"
+                  }
+                },
+                {
+                  "type": "any",
+                  "value": "{{slug}}",
+                  "key": "slug",
+                  "disabled": false,
+                  "description": {
+                    "content": "(Required) ",
+                    "type": "text/plain"
+                  }
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [],
+          "protocolProfileBehavior": {
+            "disableBodyPruning": true
+          }
+        },
+        {
+          "id": "1640c33f-08e2-4f77-8ba7-6e82d448bf2e",
+          "name": "Submit a numeric vector or named inputs (64 KiB body limit)",
+          "request": {
+            "name": "Submit a numeric vector or named inputs (64 KiB body limit)",
+            "description": {
+              "content": "The model selects its hardware tier. For example, demo/cpu-double uses cpu.remote. A submission cannot start EC2 by itself. Poll the returned job ID after a 202, including when a synchronous wait times out.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "models",
+                ":owner",
+                ":slug",
+                "predict"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": [
+                {
+                  "disabled": false,
+                  "description": {
+                    "content": "Use true to wait up to 15 seconds. A pending job returns 202.",
+                    "type": "text/plain"
+                  },
+                  "key": "sync",
+                  "value": "true"
+                }
+              ],
+              "variable": [
+                {
+                  "type": "any",
+                  "value": "{{owner}}",
+                  "key": "owner",
+                  "disabled": false,
+                  "description": {
+                    "content": "(Required) ",
+                    "type": "text/plain"
+                  }
+                },
+                {
+                  "type": "any",
+                  "value": "{{slug}}",
+                  "key": "slug",
+                  "disabled": false,
+                  "description": {
+                    "content": "(Required) ",
+                    "type": "text/plain"
+                  }
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "method": "POST",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"inputs\": [\n    1,\n    3\n  ]\n}",
+              "options": {
+                "raw": {
+                  "headerFamily": "json",
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [],
+          "protocolProfileBehavior": {
+            "disableBodyPruning": true
+          }
+        },
+        {
+          "id": "10a996dd-9775-4849-be22-d33e760e6323",
+          "name": "Read your job within five minutes of completion",
+          "request": {
+            "name": "Read your job within five minutes of completion",
+            "description": {
+              "content": "Poll an accepted prediction using the submitting account until it completes or fails.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "jobs",
+                ":job_id"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": [],
+              "variable": [
+                {
+                  "type": "any",
+                  "value": "{{job_id}}",
+                  "key": "job_id",
+                  "disabled": false,
+                  "description": {
+                    "content": "(Required) ",
+                    "type": "text/plain"
+                  }
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [],
+          "protocolProfileBehavior": {
+            "disableBodyPruning": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "Owner analytics",
+      "description": "",
+      "item": [
+        {
+          "id": "a209ad0b-97f3-4777-91b1-51475941cae1",
+          "name": "Summary for all versions",
+          "request": {
+            "name": "Summary for all versions",
+            "description": {
+              "content": "Model owners can inspect success rates and latency for the selected rolling window.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "models",
+                ":owner",
+                ":slug",
+                "analytics"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": [
+                {
+                  "disabled": false,
+                  "description": {
+                    "content": "Rolling window ending at the report timestamp. (This can only be one of 1h,24h,7d,30d)",
+                    "type": "text/plain"
+                  },
+                  "key": "window",
+                  "value": "24h"
+                }
+              ],
+              "variable": [
+                {
+                  "type": "any",
+                  "value": "{{owner}}",
+                  "key": "owner",
+                  "disabled": false,
+                  "description": {
+                    "content": "(Required) ",
+                    "type": "text/plain"
+                  }
+                },
+                {
+                  "type": "any",
+                  "value": "{{slug}}",
+                  "key": "slug",
+                  "disabled": false,
+                  "description": {
+                    "content": "(Required) ",
+                    "type": "text/plain"
+                  }
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [],
+          "protocolProfileBehavior": {
+            "disableBodyPruning": true
+          }
+        },
+        {
+          "id": "bea88c7a-d001-4d0d-88ba-aa293feeb02e",
+          "name": "Chronological buckets including empty intervals",
+          "request": {
+            "name": "Chronological buckets including empty intervals",
+            "description": {
+              "content": "Model owners can inspect how traffic and latency change over the selected window.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "models",
+                ":owner",
+                ":slug",
+                "analytics",
+                "timeseries"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": [
+                {
+                  "disabled": false,
+                  "description": {
+                    "content": "Rolling window ending at the report timestamp. (This can only be one of 1h,24h,7d,30d)",
+                    "type": "text/plain"
+                  },
+                  "key": "window",
+                  "value": "24h"
+                }
+              ],
+              "variable": [
+                {
+                  "type": "any",
+                  "value": "{{owner}}",
+                  "key": "owner",
+                  "disabled": false,
+                  "description": {
+                    "content": "(Required) ",
+                    "type": "text/plain"
+                  }
+                },
+                {
+                  "type": "any",
+                  "value": "{{slug}}",
+                  "key": "slug",
+                  "disabled": false,
+                  "description": {
+                    "content": "(Required) ",
+                    "type": "text/plain"
+                  }
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [],
+          "protocolProfileBehavior": {
+            "disableBodyPruning": true
+          }
+        },
+        {
+          "id": "af12d6f5-c1f3-459e-80e2-f5154c536510",
+          "name": "Metrics per version including archived versions",
+          "request": {
+            "name": "Metrics per version including archived versions",
+            "description": {
+              "content": "Model owners can compare usage and latency across versions of the same model.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "models",
+                ":owner",
+                ":slug",
+                "analytics",
+                "versions"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": [
+                {
+                  "disabled": false,
+                  "description": {
+                    "content": "Rolling window ending at the report timestamp. (This can only be one of 1h,24h,7d,30d)",
+                    "type": "text/plain"
+                  },
+                  "key": "window",
+                  "value": "24h"
+                }
+              ],
+              "variable": [
+                {
+                  "type": "any",
+                  "value": "{{owner}}",
+                  "key": "owner",
+                  "disabled": false,
+                  "description": {
+                    "content": "(Required) ",
+                    "type": "text/plain"
+                  }
+                },
+                {
+                  "type": "any",
+                  "value": "{{slug}}",
+                  "key": "slug",
+                  "disabled": false,
+                  "description": {
+                    "content": "(Required) ",
+                    "type": "text/plain"
+                  }
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "method": "GET",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [],
+          "protocolProfileBehavior": {
+            "disableBodyPruning": true
+          }
+        }
+      ]
+    }
+  ],
+  "event": [],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:8000/v1"
+    },
+    {
+      "key": "owner",
+      "value": "demo"
+    },
+    {
+      "key": "slug",
+      "value": "local-double"
+    },
+    {
+      "key": "version_id",
+      "value": ""
+    },
+    {
+      "key": "job_id",
+      "value": ""
+    },
+    {
+      "key": "keyId",
+      "value": ""
+    }
+  ],
+  "info": {
+    "_postman_id": "e0aae3ac-f61c-4ac6-bcc1-78f8242d7f5f",
+    "name": "ML Inference — Local API 2.1",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": {
+      "content": "Public accounts, models, predictions and owner analytics. Use an access JWT for account management. Both JWTs and API keys work for models and jobs.",
+      "type": "text/plain"
+    }
+  }
+}

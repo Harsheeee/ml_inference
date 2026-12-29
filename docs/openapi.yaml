@@ -2,6 +2,8 @@ openapi: 3.1.0
 info:
   title: Distributed ML Inference API
   version: 2.1.0
+  contact:
+    url: https://github.com/Harsheeee/ml_inference/issues
   description: Public accounts, models, predictions and owner analytics. Use an access JWT for account management.
     Both JWTs and API keys work for models and jobs.
 servers:
@@ -10,10 +12,17 @@ servers:
 security:
 - bearerKey: []
 - accessJWT: []
+tags:
+- name: Authentication
+- name: Account
+- name: Models
+- name: Inference
+- name: Owner analytics
 paths:
   /auth/register:
     post:
       operationId: register
+      description: Submit an email and password. Use the emailed code with the same password to verify the account.
       tags:
       - Authentication
       summary: Request email verification
@@ -57,6 +66,7 @@ paths:
   /auth/verify-email:
     post:
       operationId: verifyEmail
+      description: Submit the eight-digit email code and the password used during registration, then log in.
       tags:
       - Authentication
       summary: Confirm emailed OTP and original password
@@ -96,6 +106,7 @@ paths:
   /auth/login:
     post:
       operationId: login
+      description: Exchange verified credentials for an access token and a refresh token.
       tags:
       - Authentication
       summary: Start a seven-day session
@@ -145,6 +156,7 @@ paths:
   /auth/refresh:
     post:
       operationId: refresh
+      description: Submit the latest refresh token and replace both saved tokens with the response values.
       tags:
       - Authentication
       summary: Replace both tokens within the current session
@@ -194,6 +206,7 @@ paths:
   /auth/logout:
     post:
       operationId: logout
+      description: Authenticate with the access token for the session you want to end.
       tags:
       - Authentication
       summary: End the current session
@@ -217,6 +230,7 @@ paths:
   /auth/forgot-password:
     post:
       operationId: forgotPassword
+      description: Request a one-time email code. The response does not disclose account existence.
       tags:
       - Authentication
       summary: Request a password reset email
@@ -260,6 +274,7 @@ paths:
   /auth/reset-password:
     post:
       operationId: resetPassword
+      description: Submit the emailed code and a new password. Log in again after the reset.
       tags:
       - Authentication
       summary: Set a new password and end all sessions
@@ -299,6 +314,7 @@ paths:
   /users/me:
     get:
       operationId: getProfile
+      description: Use an access token to retrieve the signed-in account and its shared rate limit.
       tags:
       - Account
       summary: Read your profile
@@ -325,6 +341,7 @@ paths:
                 type: string
     patch:
       operationId: updateProfile
+      description: Send the new display_name using an access token.
       tags:
       - Account
       summary: Update your display name
@@ -364,6 +381,7 @@ paths:
   /api-keys:
     get:
       operationId: listKeys
+      description: Retrieve key metadata. Existing secrets cannot be recovered.
       tags:
       - Account
       summary: List active and revoked keys
@@ -390,6 +408,7 @@ paths:
                 type: string
     post:
       operationId: createKey
+      description: Save the returned api_key immediately. Later requests only return metadata.
       tags:
       - Account
       summary: Create a key and reveal its secret once
@@ -440,6 +459,7 @@ paths:
   /api-keys/{id}:
     delete:
       operationId: revokeKey
+      description: Use the key UUID from the account key list to disable that key.
       tags:
       - Account
       summary: Revoke an active key
@@ -476,6 +496,7 @@ paths:
   /models:
     get:
       operationId: listModels
+      description: Retrieve up to 100 models. Use the last slug as the exclusive after cursor.
       tags:
       - Models
       summary: List visible ready models in slug order
@@ -511,6 +532,7 @@ paths:
       - $ref: '#/components/parameters/after'
     post:
       operationId: registerModel
+      description: Declare the framework, compatible tier and artifact names. Upload each file to its signed URL before finalization.
       tags:
       - Models
       summary: Create an uploading version (64 KiB metadata limit)
@@ -560,6 +582,7 @@ paths:
   /models/{version_id}/finalize:
     post:
       operationId: finalizeModel
+      description: Supply the version UUID after all uploads succeed. Test the ready model with a prediction.
       tags:
       - Models
       summary: Finalize your uploaded version
@@ -618,6 +641,7 @@ paths:
   /models/{owner}/{slug}/schema:
     get:
       operationId: getModelSchema
+      description: Use the returned example as the prediction body. Named fields with defaults may be omitted.
       tags: [Inference]
       summary: Discover the latest visible input schema and example prediction
       parameters:
@@ -728,6 +752,7 @@ paths:
   /jobs/{job_id}:
     get:
       operationId: getJob
+      description: Poll an accepted prediction using the submitting account until it completes or fails.
       tags:
       - Inference
       summary: Read your job within five minutes of completion
@@ -761,6 +786,7 @@ paths:
   /models/{owner}/{slug}/analytics:
     get:
       operationId: getSummary
+      description: Model owners can inspect success rates and latency for the selected rolling window.
       tags:
       - Owner analytics
       summary: Summary for all versions
@@ -802,6 +828,7 @@ paths:
   /models/{owner}/{slug}/analytics/timeseries:
     get:
       operationId: getSeries
+      description: Model owners can inspect how traffic and latency change over the selected window.
       tags:
       - Owner analytics
       summary: Chronological buckets including empty intervals
@@ -843,6 +870,7 @@ paths:
   /models/{owner}/{slug}/analytics/versions:
     get:
       operationId: getVersions
+      description: Model owners can compare usage and latency across versions of the same model.
       tags:
       - Owner analytics
       summary: Metrics per version including archived versions
@@ -1146,6 +1174,7 @@ components:
             oneOf:
             - type: number
             - type: array
+              items: {}
             - type: string
             - type: object
             - type: boolean

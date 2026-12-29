@@ -33,6 +33,8 @@ access_token_cache.json
 .envrc
 /kernel-metadata.json
 /ml-inference-t4-worker.ipynb
+.postman/
+postman/
 
 # Test, build and coverage artifacts
 .coverage
